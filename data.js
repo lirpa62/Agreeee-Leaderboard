@@ -1,4 +1,5 @@
 const STREAMER_COLORS = {
+  "시즈키 토아": "#513661",
   "블레어 로즈*": "#CA4844",
   "류시호 RyuSiho": "#ffe1a9",
   "연이*": "#b3d5ee",
@@ -1008,6 +1009,14 @@ const RECORD_DATA = [
     addedAt: "2026-09-20T22:23:43.870Z",
     channelUrl: "https://chzzk.naver.com/f36320c432d9f06095ce2cfbbf681c26",
     clipUrl: "https://chzzk.naver.com/clips/0rWNBTCBlK",
+  },
+  {
+    name: "시즈키 토아",
+    gameTime: "10분 58.01초",
+    tosTime: "7시간 5분 18초",
+    addedAt: "2026-10-20T17:46:15.738Z",
+    channelUrl: "https://chzzk.naver.com/2299fad4bebb504b0978e1ec08b2f7d3",
+    clipUrl: "https://chzzk.naver.com/clips/xv8Qm2P0oy",
   },
 ];
 
