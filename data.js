@@ -1,4 +1,5 @@
 const STREAMER_COLORS = {
+  "하나요 히요리": "#f99abd",
   "시즈키 토아": "#513661",
   "블레어 로즈*": "#CA4844",
   "류시호 RyuSiho": "#ffe1a9",
@@ -1017,6 +1018,14 @@ const RECORD_DATA = [
     addedAt: "2026-10-20T17:46:15.738Z",
     channelUrl: "https://chzzk.naver.com/2299fad4bebb504b0978e1ec08b2f7d3",
     clipUrl: "https://chzzk.naver.com/clips/xv8Qm2P0oy",
+  },
+  {
+    name: "하나요 히요리",
+    gameTime: "19분 3.50초",
+    tosTime: "13시간 8분 12초",
+    addedAt: "2026-11-03T19:59:06.465Z",
+    channelUrl: "https://chzzk.naver.com/49d2c3cf8f0b2843d934ec15e82bb54c",
+    clipUrl: "https://chzzk.naver.com/clips/51ml5sgTrp",
   },
 ];
 
