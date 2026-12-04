@@ -177,7 +177,7 @@ const STREAMER_COLORS = {
   아리사: "#9f8dd2",
   엘리: "#ffaec7",
   "다주🎈": "#660066",
-  강지: "#8182b8",
+  "강지": "#8182B8",
   채현찌: "#9c81f5",
   고차비: "#F29886",
   "아라하시 타비": "#9adaff",
@@ -1800,5 +1800,13 @@ const SPEEDRUN_DATA = [
     addedAt: "2026-09-04T00:42:55.844Z",
     channelUrl: "https://chzzk.naver.com/b8119eaadca58a5cd0c8cf2d48af8bea",
     vodUrl: "https://youtu.be/ccAq9kJxJDY?si=oOQsLoh9YYlFv_ce&t=25315",
+  },
+  {
+    name: "강지",
+    gameTime: "7분 49.79초",
+    addedAt: "2026-12-04T12:11:07.543Z",
+    channelUrl: "https://chzzk.naver.com/b5ed5db484d04faf4d150aedd362f34b",
+    clipUrl: "https://chzzk.naver.com/clips/ix8nhFVUlT",
+    vodUrl: "https://chzzk.naver.com/video/16007550?currentTime=29029",
   },
 ];
