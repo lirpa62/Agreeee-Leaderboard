@@ -130,33 +130,13 @@ app.use((req, res, next) => {
 });
 
 // ── 간단한 요청 제한 (공개 폼이므로 무차별 제출 방지) ────────────────
-const rateBuckets = new Map();
-function rateLimit({ windowMs, max, key = "ip" }) {
-  return (req, res, next) => {
-    const id = `${key}:${req.ip}`;
-    const now = Date.now();
-    const bucket = rateBuckets.get(id) || { count: 0, reset: now + windowMs };
-    if (now > bucket.reset) {
-      bucket.count = 0;
-      bucket.reset = now + windowMs;
-    }
-    bucket.count++;
-    rateBuckets.set(id, bucket);
-    if (bucket.count > max) {
-      const wait = Math.ceil((bucket.reset - now) / 1000);
-      notify.recordRejection("요청 제한 초과 (429)");
-      return res
-        .status(429)
-        .json({ ok: false, errors: [`요청이 너무 잦습니다. ${wait}초 후 다시 시도해 주세요.`] });
-    }
-    next();
-  };
+const createRateLimit = require("./rateLimit");
+function rateLimit(options) {
+  return createRateLimit({
+    ...options,
+    onLimit: () => notify.recordRejection("요청 제한 초과 (429)"),
+  });
 }
-// 오래된 버킷 정리
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of rateBuckets) if (now > v.reset) rateBuckets.delete(k);
-}, 60_000).unref();
 
 // ── 관리자 세션 (서명 쿠키, 외부 의존성 없이) ──────────────────────
 function sign(value) {
