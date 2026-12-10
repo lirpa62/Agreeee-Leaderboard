@@ -93,6 +93,7 @@ async function initCaptcha() {
     $("captchaRow").hidden = false;
     captchaWidgetId = window.turnstile.render("#captchaWidget", {
       sitekey: cfg.siteKey,
+      action: "record_submission",
       language: "ko",
       // 만료되면 토큰을 비워 다시 인증하게 합니다.
       "expired-callback": () => window.turnstile.reset(captchaWidgetId),
