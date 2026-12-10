@@ -25,41 +25,41 @@
       </div>
 
       <div class="xp-window-body">
-        <div class="login-row">
-          <span class="login-avatar">👤</span>
-          <div class="login-fields">
-            <label class="login-label" for="password">비밀번호</label>
-            <div class="login-input-wrap">
-              <input
-                type="password"
-                id="password"
-                class="xp-input"
-                autocomplete="current-password"
-                autofocus
-                required
-              />
-              <button
-                type="submit"
-                class="go-btn"
-                id="goBtn"
-                title="로그인"
-                aria-label="로그인"
-              >
-                ➜
-              </button>
+        <div id="passwordStage">
+          <div class="login-row">
+            <span class="login-avatar">👤</span>
+            <div class="login-fields">
+              <label class="login-label" for="password">비밀번호</label>
+              <div class="login-input-wrap">
+                <input type="password" id="password" class="xp-input" autocomplete="current-password" autofocus required />
+                <button type="submit" class="go-btn" id="goBtn" title="계속" aria-label="계속" disabled>➜</button>
+              </div>
             </div>
-            <p class="error" id="error" role="alert"></p>
           </div>
+          <div class="login-captcha" id="captchaWidget"></div>
         </div>
+        <div id="passkeyStage" hidden>
+          <p id="passkeyHint">패스키로 본인을 확인해 주세요.</p>
+          <div id="setupCodeRow" hidden>
+            <label class="login-label" for="setupCode">최초 패스키 등록 코드</label>
+            <input type="password" id="setupCode" class="xp-input" autocomplete="off" />
+            <p class="logon-hint">SSH 관리 절차로 발급한 일회용 코드를 입력하세요.</p>
+          </div>
+          <button type="button" class="xp-button primary" id="passkeyBtn">패스키로 인증</button>
+          <button type="button" class="xp-button" id="restartBtn">처음부터</button>
+        </div>
+        <p class="error" id="error" role="alert"></p>
       </div>
 
       <div class="logon-footer">
         <span class="logon-hint">
-          비밀번호를 입력한 뒤 <strong>Enter</strong> 를 누르세요.
+          비밀번호와 보안 확인 후 패스키로 로그인합니다.
         </span>
       </div>
     </form>
 
+    <script src="webauthn-browser.js"></script>
+    <script src="passkey-flow.js"></script>
     <script src="login.js"></script>
   </body>
 </html>

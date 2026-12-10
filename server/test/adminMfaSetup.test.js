@@ -1,0 +1,44 @@
+const assert=require("node:assert/strict");
+const fs=require("node:fs");
+const os=require("node:os");
+const path=require("node:path");
+const crypto=require("node:crypto");
+const {spawnSync,execFileSync}=require("node:child_process");
+const test=require("node:test");
+const dotenv=require("dotenv");
+const {createAdminAuthStore}=require("../src/adminAuthStore");
+
+test("SSH setup rotates only the session secret, protects files, and requires explicit recovery",(t)=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"agreeee-mfa-setup-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const server=path.join(root,"server");fs.mkdirSync(path.join(server,"scripts"),{recursive:true});fs.mkdirSync(path.join(server,"src"));
+  fs.copyFileSync(path.join(__dirname,"../scripts/admin-mfa-setup.js"),path.join(server,"scripts/admin-mfa-setup.js"));
+  fs.copyFileSync(path.join(__dirname,"../src/adminAuthStore.js"),path.join(server,"src/adminAuthStore.js"));
+  fs.symlinkSync(path.join(__dirname,"../node_modules"),path.join(server,"node_modules"),"dir");
+  execFileSync("/usr/bin/git",["init","--quiet",root]);
+  fs.writeFileSync(path.join(root,".gitignore"),"server/.env\nserver/.env.*\nserver/data/\n");
+  const env=path.join(server,".env");fs.writeFileSync(env,"ADMIN_PASSWORD=fixture-password\nSESSION_SECRET=old-fixture-secret\n",{mode:0o600});
+  const run=(code,args=[])=>spawnSync(process.execPath,[path.join(server,"scripts/admin-mfa-setup.js"),...args],{cwd:server,input:code,encoding:"utf8"});
+  const firstCode=crypto.randomBytes(32).toString("base64url");
+  let result=run(firstCode);assert.equal(result.status,0,result.stderr);
+  assert.equal(result.stdout.includes(firstCode),false);
+  let config=dotenv.parse(fs.readFileSync(env));
+  assert.equal(config.ADMIN_PASSWORD,"fixture-password");assert.match(config.SESSION_SECRET,/^[a-f0-9]{64}$/);
+  assert.notEqual(config.SESSION_SECRET,"old-fixture-secret");assert.equal(config.TURNSTILE_ADMIN_HOSTNAMES,"agreeee-api.duckdns.org");
+  assert.equal(fs.statSync(env).mode & 0o777,0o600);
+  const store=createAdminAuthStore(path.join(server,"data/admin-auth.db"));
+  assert.equal(store.setupMatches(firstCode),true);
+  store.enroll({id:"fixture-key",publicKey:new Uint8Array([1,2,3]),counter:0},
+    {deviceType:"singleDevice",backedUp:false,label:"Test"},crypto.createHash("sha256").update(firstCode).digest("hex"));
+  const before=fs.readFileSync(env,"utf8");
+  const secondCode=crypto.randomBytes(32).toString("base64url");
+  result=run(secondCode);assert.notEqual(result.status,0);assert.equal(fs.readFileSync(env,"utf8"),before);
+  result=run(secondCode,["--reset"]);assert.equal(result.status,0,result.stderr);
+  assert.equal(store.count(),0);assert.equal(store.setupMatches(secondCode),true);store.close();
+  config=dotenv.parse(fs.readFileSync(env));assert.equal(config.ADMIN_PASSWORD,"fixture-password");
+  assert.notEqual(config.SESSION_SECRET,dotenv.parse(before).SESSION_SECRET);
+  assert.ok(fs.readdirSync(path.join(server,"data")).some(file=>file.startsWith("admin-auth-before-reset-")));
+  for (const file of fs.readdirSync(server).filter(file=>file.startsWith(".env.before-"))) assert.equal(fs.statSync(path.join(server,file)).mode & 0o777,0o600);
+  fs.writeFileSync(path.join(root,".gitignore"),"server/data/\n");
+  const unchanged=fs.readFileSync(env,"utf8");result=run(secondCode,["--reset"]);assert.notEqual(result.status,0);assert.equal(fs.readFileSync(env,"utf8"),unchanged);
+});

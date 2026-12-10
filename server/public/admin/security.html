@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>패스키 관리 - 리더보드 관리자</title><link rel="stylesheet" href="admin.css" />
+  </head>
+  <body>
+    <div class="xp-window main-window">
+      <div class="xp-titlebar"><span class="xp-titlebar-text">🔐 패스키 관리</span></div>
+      <div class="xp-window-body">
+        <p><a class="xp-button" href="/admin/">기록 검토로 돌아가기</a></p>
+        <p>예비 기기나 보안 키를 추가해 두면 주 기기를 사용할 수 없을 때도 로그인할 수 있습니다.</p>
+        <ul id="passkeyList"></ul>
+        <label for="passkeyLabel">새 패스키 이름</label>
+        <input id="passkeyLabel" class="xp-input" maxlength="80" placeholder="예: 예비 보안 키" />
+        <button id="addPasskeyBtn" class="xp-button primary" type="button">패스키 추가 등록</button>
+        <p id="securityStatus" role="status"></p><p class="error" id="securityError" role="alert"></p>
+      </div>
+    </div>
+    <script src="webauthn-browser.js"></script><script src="passkey-flow.js"></script><script src="security.js"></script>
+  </body>
+</html>

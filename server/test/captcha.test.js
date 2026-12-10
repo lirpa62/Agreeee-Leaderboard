@@ -13,6 +13,7 @@ function loadCaptcha(t, options = {}) {
     NODE_ENV: "production",
     TURNSTILE_SECRET: "unit-test-secret",
     TURNSTILE_HOSTNAMES: "agreeee-leaderboard.netlify.app,nowloading-leaderboard.pages.dev",
+    TURNSTILE_ADMIN_HOSTNAMES: "agreeee-api.duckdns.org",
     ...options.env,
   };
   const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
@@ -129,3 +130,17 @@ for (const [label, options] of [
     assert.equal((await captcha.verify("token")).ok, false);
   });
 }
+
+
+test("admin login requires its own action and API hostname", async (t) => {
+  const { captcha } = loadCaptcha(t, { responses: [
+    { ...trusted, action: "admin_login", hostname: "agreeee-api.duckdns.org" },
+    { ...trusted, action: "record_submission", hostname: "agreeee-api.duckdns.org" },
+    { ...trusted, action: "admin_login" },
+    { ...trusted, hostname: "agreeee-api.duckdns.org" },
+  ] });
+  assert.equal((await captcha.verify("token", undefined, "admin_login")).ok, true);
+  assert.equal((await captcha.verify("token", undefined, "admin_login")).ok, false);
+  assert.equal((await captcha.verify("token", undefined, "admin_login")).ok, false);
+  assert.equal((await captcha.verify("token")).ok, false);
+});

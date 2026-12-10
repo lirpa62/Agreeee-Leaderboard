@@ -18,6 +18,9 @@ Backend (submission/review server, `server/`):
 
 - **Express**
   - Copyright (c) 2009-2014 TJ Holowaychuk, 2013-2014 Roman Shtylman, 2014-2015 Douglas Christopher Wilson
+- **@simplewebauthn/server, @simplewebauthn/browser 14.2.0**
+  - Copyright (c) 2020 Matthew Miller
+  - [MIT license](LICENSES/simplewebauthn-MIT.txt)
 - **better-sqlite3**
   - Copyright (c) 2017 Joshua Wise
 

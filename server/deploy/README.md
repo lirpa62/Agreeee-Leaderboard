@@ -94,6 +94,8 @@ ALLOWED_ORIGINS=https://agreeee-leaderboard.netlify.app
 TURNSTILE_SITE_KEY=0x4AAAAAAA...
 TURNSTILE_SECRET=0x4AAAAAAA...
 TURNSTILE_HOSTNAMES=agreeee-leaderboard.netlify.app,nowloading-leaderboard.pages.dev
+TURNSTILE_ADMIN_HOSTNAMES=agreeee-api.duckdns.org
+ADMIN_ORIGIN=https://agreeee-api.duckdns.org
 
 # 처음에는 꺼두고 git diff 로 결과를 확인하다가, 익숙해지면 켜세요.
 GIT_AUTO_COMMIT=false
@@ -179,3 +181,5 @@ sqlite3 ~/agreeee_leaderboard/server/data/submissions.db \
 | 폼에서 CORS 오류 | `ALLOWED_ORIGINS` 에 리더보드 도메인이 없거나 끝에 `/` 가 붙은 경우. |
 | 캡차가 계속 실패 | 사이트 키/시크릿이 서로 다른 Turnstile 사이트의 것일 때. 기동 로그에 설정 오류가 찍힙니다. |
 | 승인 시 커밋 실패 | 서버의 Git 사용자·푸시 권한 미설정. 8번 항목 참고. |
+
+관리자 최초 로그인 전 패스키 설정은 [server/README.md의 관리자 MFA 절](../README.md#관리자-로그인과-패스키-mfa)을 참고하세요.

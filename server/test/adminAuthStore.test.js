@@ -1,0 +1,37 @@
+const assert=require("node:assert/strict");
+const crypto=require("node:crypto");
+const test=require("node:test");
+const {createAdminAuthStore}=require("../src/adminAuthStore");
+const hash=value=>crypto.createHash("sha256").update(value).digest("hex");
+const credential={id:"test-key",publicKey:new Uint8Array([1,2,3]),counter:0,transports:["internal"]};
+const metadata={deviceType:"multiDevice",backedUp:true,label:"Test device"};
+test("initial enrollment consumes its SSH setup authorization atomically",(t)=>{
+  const store=createAdminAuthStore(":memory:"); t.after(()=>store.close());
+  assert.throws(()=>store.enroll(credential,metadata));
+  store.beginSetup(hash("owner-code"));
+  assert.equal(store.setupMatches("other-code"),false);
+  assert.equal(store.setupMatches("owner-code"),true);
+  store.enroll(credential,metadata,hash("owner-code"));
+  assert.equal(store.count(),1);
+  assert.equal(store.setupMatches("owner-code"),false);
+  assert.equal(store.state().setup_hash,null);
+  assert.deepEqual(Array.from(store.get("test-key").publicKey),[1,2,3]);
+  assert.throws(()=>store.beginSetup(hash("new-code")));
+  assert.throws(()=>store.enroll({...credential,id:"stolen-key"},metadata,hash("owner-code")));
+  store.advanceCounter("test-key",0,1);
+  assert.throws(()=>store.advanceCounter("test-key",0,2));
+});
+test("expired setup codes cannot enroll and explicit SSH recovery resets credentials",(t)=>{
+  let now=1000; t.mock.method(Date,"now",()=>now);
+  const store=createAdminAuthStore(":memory:"); t.after(()=>store.close());
+  store.beginSetup(hash("owner-code")); now+=30*60_000;
+  assert.equal(store.setupMatches("owner-code"),false);
+  assert.throws(()=>store.enroll(credential,metadata,hash("owner-code")));
+  store.beginSetup(hash("owner-code-2"));
+  store.enroll(credential,metadata,hash("owner-code-2"));
+  const oldUser=store.state().user_id;
+  store.beginSetup(hash("recovery-code"),true);
+  assert.equal(store.count(),0);
+  assert.notEqual(store.state().user_id,oldUser);
+  assert.equal(store.setupMatches("recovery-code"),true);
+});

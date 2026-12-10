@@ -139,27 +139,15 @@ function rateLimit(options) {
 }
 
 // ── 관리자 세션 (서명 쿠키, 외부 의존성 없이) ──────────────────────
-function sign(value) {
-  return crypto.createHmac("sha256", SESSION_SECRET).update(value).digest("hex");
-}
-function issueToken() {
-  const exp = Date.now() + 12 * 60 * 60 * 1000; // 12시간
-  return `${exp}.${sign(String(exp))}`;
-}
-function verifyToken(token) {
-  const [exp, sig] = String(token || "").split(".");
-  if (!exp || !sig) return false;
-  if (Number(exp) < Date.now()) return false;
-  const expected = sign(exp);
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
+const { issueToken, verifyToken } = require("./adminSession").createAdminSession(SESSION_SECRET);
 function parseCookies(req) {
   const out = {};
   for (const part of String(req.headers.cookie || "").split(";")) {
     const i = part.indexOf("=");
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1));
+    if (i > 0) {
+      try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1)); }
+      catch { /* Ignore malformed cookies instead of returning a server error. */ }
+    }
   }
   return out;
 }
@@ -614,25 +602,15 @@ app.post(
 
 // ── 관리자 ──────────────────────────────────────────────────────
 
-app.post("/api/admin/login", rateLimit({ windowMs: 15 * 60_000, max: 10 }), (req, res) => {
-  const given = String(req.body?.password || "");
-  const a = crypto.createHash("sha256").update(given).digest();
-  const b = crypto.createHash("sha256").update(ADMIN_PASSWORD).digest();
-  if (!crypto.timingSafeEqual(a, b)) {
-    return res.status(401).json({ ok: false, error: "비밀번호가 올바르지 않습니다." });
-  }
-  res.setHeader(
-    "Set-Cookie",
-    `admin=${issueToken()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200` +
-      (process.env.NODE_ENV === "production" ? "; Secure" : ""),
-  );
-  res.json({ ok: true });
+const { createAdminAuth } = require("./adminAuth");
+const adminAuth = createAdminAuth({
+  password: ADMIN_PASSWORD,
+  captcha,
+  issueToken,
+  verifyToken,
+  rateLimit,
 });
-
-app.post("/api/admin/logout", (req, res) => {
-  res.setHeader("Set-Cookie", "admin=; HttpOnly; Path=/; Max-Age=0");
-  res.json({ ok: true });
-});
+app.use("/api/admin", adminAuth.router);
 
 app.get("/api/admin/submissions", requireAdmin, (req, res) => {
   const status = String(req.query.status || "pending");
@@ -1197,6 +1175,19 @@ app.post("/api/admin/publish", requireAdmin, async (req, res) => {
   }
 });
 
+// The pinned browser bundle is served locally; no third-party login script CDN is needed.
+app.get("/admin/webauthn-browser.js", (req, res) => {
+  const packageRoot = path.dirname(path.dirname(require.resolve("@simplewebauthn/browser")));
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Link", '</admin/webauthn-license.txt>; rel="license"');
+  res.sendFile(path.join(packageRoot, "dist", "bundle", "index.umd.min.js"));
+});
+app.get("/admin/webauthn-license.txt", (req, res) => {
+  const packageRoot = path.dirname(path.dirname(require.resolve("@simplewebauthn/browser")));
+  res.type("text/plain").sendFile(path.join(packageRoot, "LICENSE.md"));
+});
+app.use("/admin", (req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); });
+
 // 관리자 화면 (정적)
 app.use("/admin", requireAdminPage, express.static(path.join(__dirname, "..", "public", "admin")));
 /**
@@ -1206,6 +1197,7 @@ app.use("/admin", requireAdminPage, express.static(path.join(__dirname, "..", "p
 const PUBLIC_ADMIN_FILES = new Set([
   "/login.html",
   "/login.js",
+  "/passkey-flow.js",
   "/admin.css",
   "/favicon.png",
 ]);

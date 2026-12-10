@@ -801,3 +801,10 @@ body.login-page .error {
   flex: 1 1 auto;
   min-width: 0;
 }
+
+/* Administrator authentication */
+.login-box { max-width: calc(100vw - 32px); }
+.login-captcha { margin-top: 14px; }
+#passkeyStage .xp-input { width: 100%; margin: 6px 0; }
+#passkeyStage .xp-button { margin-top: 8px; }
+.go-btn:disabled { opacity: 0.5; cursor: default; }

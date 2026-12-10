@@ -38,12 +38,63 @@ node src/server.js
 | `GIT_AUTO_PUSH` | 커밋 후 자동 푸시 (기본 false) |
 | `TURNSTILE_SITE_KEY` | 캡차 사이트 키 (공개값) |
 | `TURNSTILE_SECRET` | 캡차 시크릿 키 |
-| `TURNSTILE_HOSTNAMES` | 토큰 발급을 허용할 프런트엔드 hostname (쉼표 구분, 프로토콜·경로 제외) |
+| `TURNSTILE_HOSTNAMES` | 기록 등록 토큰의 허용 프런트엔드 hostname (쉼표 구분) |
+| `TURNSTILE_ADMIN_HOSTNAMES` | 관리자 로그인 토큰의 허용 hostname |
+| `ADMIN_ORIGIN` | 패스키 등록·인증을 허용할 관리자 HTTPS Origin |
 | `DISCORD_WEBHOOK_URL` | Discord 알림 웹훅 (비우면 비활성화) |
 | `ADMIN_PUBLIC_URL` | 알림에 표시할 관리자 화면 주소 |
 
 처음에는 `GIT_AUTO_COMMIT=false` 로 두고 `git diff` 로 결과를 확인한 뒤,
 익숙해지면 켜시길 권합니다.
+
+## 관리자 로그인과 패스키 MFA
+
+관리자 로그인은 비밀번호·Turnstile 확인 후 **패스키의 지문·Face ID·PIN 인증**을
+요구합니다. 패스키 확인 전에는 관리자 API를 사용할 수 있는 세션을 발급하지 않습니다.
+Turnstile 위젯의 허용 도메인에 `agreeee-api.duckdns.org`를 포함해야 합니다.
+
+```ini
+TURNSTILE_ADMIN_HOSTNAMES=agreeee-api.duckdns.org
+ADMIN_ORIGIN=https://agreeee-api.duckdns.org
+```
+
+- 기록 등록은 `record_submission`, 관리자 로그인은 `admin_login` action과 각자의
+  허용 hostname을 검증합니다. 제출용 토큰을 관리자 로그인에 재사용할 수 없습니다.
+- 패스키의 공개 키·카운터·등록 코드는 `data/admin-auth.db`에 저장합니다.
+  등록 코드는 원문 대신 해시만 보관하며 30분 뒤 만료되고 첫 등록 후 폐기됩니다.
+  패스키 개인 키는 서버에 저장하지 않습니다. `data/` 전체를 접근 제한된 위치에 백업하세요.
+- `/admin/security.html`에서 예비 패스키를 추가할 수 있습니다. 추가 등록 전에도
+  기존 패스키 인증을 다시 요구합니다.
+- `ADMIN_ORIGIN`의 hostname이 패스키 RP ID입니다. 관리자 도메인을 변경하면
+  새 도메인에서 패스키를 다시 등록해야 합니다.
+
+### 최초 등록 (SSH 관리자만)
+
+서버에서 임의 코드를 생성하고 표준 입력으로 설정 도구에 전달합니다.
+실행 중인 API는 잠시 중지하고, 설정 후 다시 시작합니다. 기존 비밀번호는 바꾸지 않습니다.
+
+```bash
+cd ~/agreeee_leaderboard/server
+sudo systemctl stop agreeee-server
+umask 077
+admin_setup_code=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
+printf '%s' "$admin_setup_code" | node scripts/admin-mfa-setup.js
+printf '%s\n' "$admin_setup_code" > data/admin-setup-code.txt
+unset admin_setup_code
+sudo systemctl start agreeee-server
+```
+
+본인 브라우저에서 `/admin/login.html`을 열어 비밀번호·Turnstile을 통과한 뒤
+`data/admin-setup-code.txt`의 코드를 입력하고 패스키를 등록합니다. 등록 후 코드 파일은
+삭제하세요. 설정 도구는 `.env`가 Git에서 제외되어 있지 않으면 중단합니다.
+`SESSION_SECRET`도 새로 생성하므로 기존 로그인은 모두 해제됩니다.
+
+### 패스키 분실 시 복구 (SSH 관리자만)
+
+위 최초 등록 절차에서 `node scripts/admin-mfa-setup.js --reset`을 사용합니다.
+**등록된 패스키를 모두 초기화하고 기존 세션을 무효화**합니다. 기존 인증 DB와
+환경 설정은 Git 대상이 아닌 위치에 백업됩니다. 비밀번호만으로 MFA를 해제하는
+공개 복구 API는 제공하지 않습니다.
 
 ## 팔로워 자동 확인
 

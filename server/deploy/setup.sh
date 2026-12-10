@@ -118,10 +118,14 @@ cat <<EOF
    - TURNSTILE_SITE_KEY  : Cloudflare Turnstile 사이트 키
    - TURNSTILE_SECRET    : Turnstile 시크릿 키
    - TURNSTILE_HOSTNAMES : agreeee-leaderboard.netlify.app,nowloading-leaderboard.pages.dev
+   - TURNSTILE_ADMIN_HOSTNAMES : agreeee-api.duckdns.org
+   - ADMIN_ORIGIN       : https://agreeee-api.duckdns.org
    - ALLOWED_ORIGINS     : https://agreeee-leaderboard.netlify.app
    - PORT                : 3000 (nginx 설정과 맞출 것)
 
-2) 서버 시작
+2) 관리자 패스키 최초 등록 코드를 준비하세요 (server/README.md 참고).
+
+3) 서버 시작
      sudo systemctl start agreeee-server
      sudo systemctl status agreeee-server
      journalctl -u agreeee-server -f     # 로그 보기

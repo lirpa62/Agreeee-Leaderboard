@@ -14,14 +14,15 @@ const VERIFY_URL =
 const SECRET = process.env.TURNSTILE_SECRET || "";
 const TIMEOUT_MS = 8000;
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
-const EXPECTED_ACTION = "record_submission";
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1"]);
-const EXPECTED_HOSTNAMES = new Set(
-  String(process.env.TURNSTILE_HOSTNAMES || "")
-    .split(",")
-    .map((hostname) => hostname.trim().toLowerCase())
-    .filter((hostname) => hostname && (!IS_PRODUCTION || !LOCAL_HOSTNAMES.has(hostname))),
-);
+function hostnames(value) {
+  return new Set(String(value || "").split(",").map((name) => name.trim().toLowerCase())
+    .filter((name) => name && (!IS_PRODUCTION || !LOCAL_HOSTNAMES.has(name))));
+}
+const EXPECTED_HOSTNAMES = new Map([
+  ["record_submission", hostnames(process.env.TURNSTILE_HOSTNAMES)],
+  ["admin_login", hostnames(process.env.TURNSTILE_ADMIN_HOSTNAMES)],
+]);
 
 /** 캡차가 켜져 있는지 */
 function isEnabled() {
@@ -32,13 +33,14 @@ function isEnabled() {
  * 토큰 검증.
  * @returns {Promise<{ok: boolean, reason?: string}>}
  */
-async function verify(token, remoteIp) {
+async function verify(token, remoteIp, expectedAction = "record_submission") {
+  const expectedHostnames = EXPECTED_HOSTNAMES.get(expectedAction);
   if (!isEnabled()) {
     return IS_PRODUCTION
       ? { ok: false, reason: "캡차 설정 오류입니다. 관리자에게 문의해 주세요." }
       : { ok: true, reason: "disabled" };
   }
-  if (!EXPECTED_HOSTNAMES.size) {
+  if (!expectedHostnames?.size) {
     return { ok: false, reason: "캡차 허용 사이트가 설정되지 않았습니다. 관리자에게 문의해 주세요." };
   }
 
@@ -70,7 +72,7 @@ async function verify(token, remoteIp) {
     }
     const json = await res.json();
     if (json.success === true) {
-      if (json.action !== EXPECTED_ACTION || !EXPECTED_HOSTNAMES.has(json.hostname)) {
+      if (json.action !== expectedAction || !expectedHostnames.has(json.hostname)) {
         return {
           ok: false,
           reason: "캡차의 사이트 또는 용도가 일치하지 않습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.",
