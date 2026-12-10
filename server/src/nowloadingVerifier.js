@@ -37,18 +37,18 @@ async function download(url, target) {
   finally {await output.close();}
 }
 async function inspectFile(file) {
-  const {stdout} = await execFile('nice',['-n','10','python3',path.join(__dirname,'nowloading_ocr.py'),file], {timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_THREAD_LIMIT:'1',TMPDIR:path.dirname(file)}});
+  const {stdout} = await execFile('nice',['-n','10','python3',path.join(__dirname,'nowloading_ocr.py'),file], {timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1',TMPDIR:path.dirname(file)}});
   return JSON.parse(stdout);
 }
 async function verify(payload, chzzk) {
-  const report = {times:[],clearBadgeFrames:[],channelId:null,followers:null};
+  const report = {times:[],clearBadgeFrames:[],loadingBadgeFrames:[],channelId:null,followers:null};
+  const clips = [...new Set([payload.clipUrl,payload.badgeClipUrl].filter(Boolean))];
+  if (!clips.length) return {...report,manualOnly:true,automatic:false,...decide(payload,{manualOnly:true})};
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(),'nowloading-evidence-'));
   try {
     const channel = await chzzk.getChannelById(payload.channelId, {fresh:true});
     report.followers = channel?.followerCount ?? null;
     report.nameMatch = compareNames(payload.streamerName,channel?.channelName).match === 'same';
-    const clips = [...new Set([payload.clipUrl,payload.badgeClipUrl].filter(Boolean))];
-    if (!clips.length) throw new Error('다시보기는 관리자가 확인합니다.');
     for (let index=0;index<clips.length;index++) {
       const id = clipId(clips[index]);
       const source = await mediaInfo(id);
@@ -60,6 +60,7 @@ async function verify(payload, chzzk) {
       if (result.error) throw new Error('영상 OCR을 완료하지 못했습니다.');
       report.times.push(...result.times.map(x=>({...x,frame:`${id}:${x.frame}`})));
       report.clearBadgeFrames.push(...result.clearBadgeFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
+      report.loadingBadgeFrames.push(...(result.loadingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
       await fs.unlink(file);
     }
   } catch(error) { report.error = error.message; }

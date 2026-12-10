@@ -10,6 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 from PIL import Image, ImageOps
+from nowloading_badges import match_badges
 
 os.environ['OMP_THREAD_LIMIT'] = '1'
 
@@ -56,23 +57,28 @@ def recognize(image, frame):
             if blue>80: band.append(y)
             elif len(band)>6: break
             elif band: band=[]
-        if len(band)<7: return [],[]
+        if len(band)<7: return [],[],[]
         box=(0,max(0,band[0]-2)/source.height,1,min(source.height,band[-1]+3)/source.height)
     header = lines(image,box,'eng',title=True)
     anchor = any('finaltalesquest' in normalized(r['text']) for r in header)
-    times, badges = [], []
+    times, badges, loading_badges = [], [], []
     if not anchor:
-        return times, badges
+        return times, badges, loading_badges
+    visual=match_badges(image)
+    if visual['loading']:
+        loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence']})
+    if visual['mainClear']:
+        badges.append({'frame':frame,'text':'본편 클리어 배지','source':'image','confidence':visual['mainConfidence']})
     def fraction(box, bright):
         with Image.open(image) as source:
             w,h=source.size
             pixels=source.crop(tuple(int(n*s) for n,s in zip(box,(w,h,w,h)))).convert('RGB').resize((48,48)).getdata()
             return sum(all(c>215 for c in p) if bright else all(c<45 for c in p) for p in pixels)/(48*48)
-    time_box=(.35,.18,.95,.98)
+    time_box=(.35,.48,.95,.98)
     badge_box=(.5,.1,.99,.46)
     rows=[]
     if fraction(time_box,False)>.35: rows.extend(lines(image,time_box))
-    if fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
+    if not visual['mainClear'] and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
     has_label=any('쓴시간' in normalized(r['text']) for r in rows)
     has_time=any(re.fullmatch(r'\s*\d{1,3}\s*[:：]\s*\d{2}\s*[:：]\s*\d{2}\s*',r['text']) and r['confidence']>=75 for r in rows)
     has_badge_title=any('finaltalesques' in normalized(r['text']) for r in rows)
@@ -99,14 +105,15 @@ def recognize(image, frame):
             continue
         if any(abs(row['x'] - label['x']) < .15 and 0 <= row['y'] - label['y'] <= .18 for label in labels):
             times.append({'frame': frame, 'seconds': h * 3600 + m * 60 + s, 'text': f'{h}:{m:02}:{s:02}', 'confidence': round(row['confidence'],1)})
-    return times, badges
+    return times, badges, loading_badges
 
 def analyze_images(images):
-    result = {'times': [], 'clearBadgeFrames': [], 'frameCount': len(images)}
+    result = {'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': [], 'frameCount': len(images)}
     for frame, image in images:
-        times, badges = recognize(image, frame)
+        times, badges, loading_badges = recognize(image, frame)
         result['times'].extend(times)
         result['clearBadgeFrames'].extend(badges)
+        result['loadingBadgeFrames'].extend(loading_badges)
     return result
 
 def analyze_video(video):
@@ -133,5 +140,5 @@ if __name__ == '__main__':
             value = analyze_video(Path(sys.argv[1]))
         print(json.dumps(value, ensure_ascii=False))
     except Exception as error:
-        print(json.dumps({'error': type(error).__name__, 'times': [], 'clearBadgeFrames': []}))
+        print(json.dumps({'error': type(error).__name__, 'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': []}))
         sys.exit(1)

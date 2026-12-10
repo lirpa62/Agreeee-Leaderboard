@@ -316,7 +316,7 @@ NOWLOADING_REPO_DIR=/home/ubuntu/nowloading_leaderboard
 기본값은 비활성화입니다. 활성화하기 전에 아래 도구와 전용 Git 저장소를 준비합니다.
 
 ```bash
-sudo apt-get install --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-kor python3-pil
+sudo apt-get install --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-kor python3-pil python3-numpy
 ```
 
 NowLoading 저장소에는 해당 저장소에만 쓰기 가능한 SSH 배포 키를 설정합니다.
@@ -329,16 +329,28 @@ NowLoading 저장소에는 해당 저장소에만 쓰기 가능한 SSH 배포 �
 | `GET /api/nowloading/config` | 접수 활성화 여부·공개 Turnstile 키 |
 | `POST /api/nowloading/submissions` | Turnstile 확인 후 비동기 판독 접수 |
 | `GET /api/nowloading/submissions/:id` | 접수·검토·Git 발행 상태 |
+| `POST /api/nowloading/submissions/:id/evidence` | 소유 토큰·새 Turnstile 인증 후 배지 클립 추가 |
 | `GET /api/nowloading/pending` | 공개 검토 대기 목록 |
 | `/admin/nowloading.html` | 기존 패스키 MFA로 보호되는 NowLoading 관리 화면 |
 | `/api/admin/nowloading/*` | 관리자 승인·반려·재판독·등재 취소·즉시 발행 |
 
-FFmpeg로 공개 치지직 클립의 프레임을 추출하고 Tesseract의 한국어·영어 OCR을
-실행합니다. 결과 시간과 본편 클리어 배지 설명이 여러 프레임에서 확인되고,
-입력 시간·채널명·클립 소유 채널·현재 팔로워 3,000명 조건이 일치할 때만
-명예의 전당 기록을 자동 승인합니다. 첫 번째 Loading 배지는 본편 배지로 인정하지
-않습니다. 선택 엔딩·노풍선 재도전·풍선컵·다시보기·판독 불확실 기록은 관리자 검토로
-보냅니다. 자동 등재도 사후 확인으로 취소할 수 있습니다.
+클립이 있을 때만 FFmpeg로 프레임을 추출하고 Tesseract로 시간을 읽습니다.
+Pillow·NumPy로 배지의 이미지·크기·배치를 비교하므로 설명 문구가 없는 본편 배지도
+인식합니다. 설명 OCR은 보완 수단입니다. 작은 배지·압축·가림으로 확실하지 않으면
+자동 승인하지 않습니다. 결과 시간과 배지가 여러 프레임에서 확인되고 입력 시간·
+채널명·클립 소유 채널·현재 팔로워 3,000명 조건이 일치해야 합니다.
+
+명예의 전당은 두 번째 본편 클리어 배지, 풍선컵은 첫 번째 Loading 배지 하나로
+배지 조건을 충족합니다. 풍선컵의 본편·추가 엔딩·노풍선 재도전 체크 항목은
+선택할 수 없습니다. 노풍선 재도전·선택 엔딩·판독 불확실 기록은 관리자 검토로
+남깁니다. 풍선 숏컷 사용은 제출자가 확인하며 사후 검토 대상입니다.
+
+다시보기만 제출하면 OCR 호출 없이 바로 관리자 수동 승인 대기로 보냅니다.
+배지가 확인되지 않으면 관리자 승인까지 보류되며 추가 클립 안내를 표시합니다.
+원래 제출 토큰의 SHA-256 해시와 새 Turnstile을 검증한 후 배지 클립만 추가할 수
+있습니다. 검토 대기 중이며 배지 증빙이 부족한 기록에만 허용하고, 관리자 승인·
+반려·취소된 기록은 변경하지 않습니다. 소유 토큰은 공개 조회 응답에 포함하지 않습니다.
+자동 등재도 관리자 사후 확인으로 취소할 수 있습니다.
 
 작업은 한 번에 한 건, 클립당 3분·150MiB로 제한합니다. 다운로드 60초,
 클립 OCR 240초 제한이며 성공·실패 후 임시 파일을 정리합니다. 재시작 시 진행 중인

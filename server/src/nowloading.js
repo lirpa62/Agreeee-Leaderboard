@@ -1,7 +1,7 @@
 const express = require('express');
 const { createStore } = require('./nowloadingStore');
 const { createPublisher } = require('./nowloadingPublish');
-const { validate } = require('./nowloadingRules');
+const { validate, clipId, decide } = require('./nowloadingRules');
 const { verify } = require('./nowloadingVerifier');
 const limiter = require('./rateLimit');
 
@@ -12,7 +12,9 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
   const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
     kind:row.kind,gameTime:row.payload.gameTime,clearDate:row.payload.clearDate,
     message:row.note || '',createdAt:row.created_at,publishedAt:row.published_at,
-    automatic:row.report?.automatic === true});
+    automatic:row.report?.automatic === true,
+    evidenceType:row.payload.clipUrl || row.payload.badgeClipUrl ? 'clip' : 'vod',
+    needsBadgeClip:row.status==='review' && row.report?.needsBadgeClip===true});
   async function flush() {
     if (!enabled) return;
     try { await publisher.flush(); }
@@ -27,7 +29,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
       const report=await verifier(row.payload,chzzk);
       if (store.get(row.id)?.status !== 'processing') return;
       store.change(row.id,report.approved ? 'approved' : 'review',report,
-        report.approved ? '시간·본편 클리어 배지·채널·팔로워 자동 검증을 통과했습니다.' : (report.reasons || []).join(' '),
+        report.approved ? `시간·${row.kind==='shortcut'?'Loading':'본편 클리어'} 배지·채널·팔로워 자동 검증을 통과했습니다.` : (report.reasons || []).join(' '),
         report.approved ? 'auto_approve' : 'manual_review');
     } catch {
       if (store.get(row.id)?.status === 'processing') store.change(row.id,'review',null,'자동 판독을 완료하지 못해 관리자 확인이 필요합니다.','manual_review');
@@ -40,10 +42,30 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     if (!checked.ok) return res.status(400).json(checked);
     const result=await captcha.verify(req.body.captchaToken,req.ip);
     if (!result.ok) return res.status(403).json({ok:false,errors:[result.reason]});
-    if (store.list('queued').length >= 20) return res.status(429).set('Retry-After','120').json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
+    const hasClip=Boolean(checked.value.clipUrl || checked.value.badgeClipUrl);
+    if (hasClip && store.list('queued').length >= 20) return res.status(429).set('Retry-After','120').json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
     const created=store.create(checked.value);
     if (created.duplicate) return res.status(409).json({ok:false,errors:['이 채널의 같은 리그 기록을 이미 검토 중입니다.'],id:created.duplicate});
+    if (!hasClip) {
+      const report={manualOnly:true,automatic:false,...decide(checked.value,{manualOnly:true})};
+      store.change(created.id,'review',report,report.reasons.join(' '),'manual_review');
+      return res.status(202).json({ok:true,...created,status:'review'});
+    }
     res.status(202).json({ok:true,...created,status:'queued'});
+    setImmediate(()=>{work().catch(()=>{});});
+  });
+  publicRouter.post('/submissions/:id/evidence',limiter({windowMs:600000,max:5}),async(req,res)=>{
+    if (!enabled) return res.status(503).json({ok:false,errors:['기록 접수를 준비 중입니다.']});
+    const id=Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id<=0 || !store.owns(id,req.body?.token)) return res.status(403).json({ok:false,errors:['이 기록을 제출한 브라우저에서만 증빙을 추가할 수 있습니다.']});
+    const url=String(req.body?.badgeClipUrl || '').trim();
+    if (url.length>500 || !clipId(url)) return res.status(400).json({ok:false,errors:['치지직 클립 주소를 확인해 주세요.']});
+    const result=await captcha.verify(req.body?.captchaToken,req.ip);
+    if (!result.ok) return res.status(403).json({ok:false,errors:[result.reason]});
+    if (store.list('queued').length >= 20) return res.status(429).json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
+    const row=store.addEvidence(id,url);
+    if (!row) return res.status(409).json({ok:false,errors:['배지 증빙을 기다리는 기록에만 추가할 수 있습니다. 현재 상태를 다시 확인해 주세요.']});
+    res.status(202).json({ok:true,id,status:'queued'});
     setImmediate(()=>{work().catch(()=>{});});
   });
   publicRouter.get('/submissions/:id',limiter({windowMs:60000,max:60}),(req,res)=>{

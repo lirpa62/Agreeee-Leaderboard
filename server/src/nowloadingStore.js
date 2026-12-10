@@ -43,6 +43,21 @@ function createStore(directory) {
   });
   return {
     get, list, change,
+    owns(id, token) {
+      const row=get(id);
+      if (!row || typeof token!=='string' || token.length>128) return false;
+      const hashed=crypto.createHash('sha256').update(token).digest();
+      return crypto.timingSafeEqual(hashed,Buffer.from(row.token_hash,'hex'));
+    },
+    addEvidence: db.transaction((id, badgeClipUrl) => {
+      const row=get(id);
+      if (!row || row.status!=='review' || row.report?.needsBadgeClip!==true) return null;
+      db.prepare("UPDATE entries SET payload=?,status='queued',report=NULL,note=?,reviewed_at=NULL WHERE id=?")
+        .run(JSON.stringify({...row.payload,badgeClipUrl}),'추가 배지 클립을 접수했습니다. 자동 판독을 다시 진행합니다.',id);
+      db.prepare('INSERT INTO audit(entry_id,action,note,created_at) VALUES(?,?,?,?)')
+        .run(id,'add_evidence','제출자가 배지 증빙 클립을 추가했습니다.',new Date().toISOString());
+      return get(id);
+    }),
     create(payload) {
       const duplicate = db.prepare("SELECT id FROM entries WHERE channel_id=? AND kind=? AND status IN ('queued','processing','review')").get(payload.channelId, payload.kind);
       if (duplicate) return { duplicate: duplicate.id };

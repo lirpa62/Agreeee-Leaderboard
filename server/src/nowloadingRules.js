@@ -24,6 +24,7 @@ function validate(body) {
   if (body.isCasual !== false) errors.push('캐주얼 모드 기록은 등록할 수 없습니다.');
   if (kind === 'record' && body.hasClearBadge !== true) errors.push('명예의 전당은 본편 클리어 배지가 필수입니다.');
   if (kind === 'shortcut' && body.isShortcut !== true) errors.push('풍선컵은 풍선 숏컷 사용 기록만 등록할 수 있습니다.');
+  if (kind === 'shortcut' && (body.hasClearBadge === true || body.hasTrueEndingBadge === true || body.isRetry === true)) errors.push('본편 클리어·추가 엔딩·노풍선 재도전 항목은 명예의 전당에서만 선택할 수 있습니다.');
   const color = String(body.color || '').trim();
   if (color && !/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) errors.push('색상 코드를 확인해 주세요.');
   const clipUrl = String(body.clipUrl || '').trim();
@@ -32,7 +33,7 @@ function validate(body) {
   for (const url of [clipUrl, badgeClipUrl]) if (url && (url.length > 500 || !clipId(url))) errors.push('치지직 클립 주소를 확인해 주세요.');
   const vodError = validateUrl(vodUrl, '다시보기', [...CHZZK_HOSTS, ...YOUTUBE_HOSTS], '치지직 또는 유튜브 주소를 입력해 주세요.');
   if (vodError) errors.push(vodError);
-  if (!clipUrl && !vodUrl) errors.push('클립 또는 다시보기 증빙이 필요합니다.');
+  if (!clipUrl && !badgeClipUrl && !vodUrl) errors.push('클립 또는 다시보기 증빙이 필요합니다.');
   return errors.length ? { ok: false, errors } : { ok: true, value: {
     kind, streamerName, channelId, channelUrl: `https://chzzk.naver.com/${channelId}`,
     seconds, gameTime: `${parts[0]}:${String(parts[1]).padStart(2,'0')}:${String(parts[2]).padStart(2,'0')}`,
@@ -42,6 +43,7 @@ function validate(body) {
   } };
 }
 function decide(payload, report) {
+  if (report.manualOnly) return {approved:false,needsBadgeClip:false,reasons:['다시보기만 제출되어 OCR 없이 관리자 수동 승인을 기다립니다.']};
   const reasons = [];
   if (report.channelId !== payload.channelId) reasons.push('증빙 채널을 확인하지 못했거나 제출 채널과 다릅니다.');
   if (!Number.isFinite(report.followers) || report.followers < 3000) reasons.push('현재 팔로워 3,000명 이상 조건을 확인하지 못했습니다.');
@@ -49,13 +51,15 @@ function decide(payload, report) {
   const values = [...new Set((report.times || []).map(x => x.seconds))];
   const matched = (report.times || []).filter(x => x.seconds === payload.seconds);
   if (values.length !== 1 || new Set(matched.map(x=>x.frame)).size < 2) reasons.push('결과 화면의 로딩 시간을 여러 프레임에서 일치하게 확인하지 못했습니다.');
-  if (payload.kind === 'record' && new Set((report.clearBadgeFrames || []).map(x=>x.frame)).size < 2) reasons.push('본편 클리어 배지 또는 배지 설명을 여러 프레임에서 확인하지 못했습니다.');
-  // A balloon on screen or the Loading badge alone does not prove shortcut use.
-  if (payload.isShortcut) reasons.push('풍선 숏컷 사용 여부는 관리자가 영상으로 확인합니다.');
+  const badgeFrames=payload.kind === 'shortcut' ? report.loadingBadgeFrames : report.clearBadgeFrames;
+  const needsBadgeClip=new Set((badgeFrames || []).map(x=>x.frame)).size < 2;
+  if (needsBadgeClip) reasons.push(payload.kind === 'shortcut'
+    ? '클립에서 Loading 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 배지가 보이는 클립을 추가해 주세요.'
+    : '클립에서 본편 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 클리어 배지가 보이는 클립을 추가해 주세요.');
   if (payload.isRetry) reasons.push('숏컷 이후 노풍선 재도전 여부는 관리자 확인이 필요합니다.');
   if (payload.hasTrueEndingBadge) reasons.push('추가 엔딩 배지는 관리자 확인이 필요합니다.');
   if (report.error) reasons.push('영상 판독을 완료하지 못했습니다.');
-  return { approved: reasons.length === 0, reasons };
+  return { approved: reasons.length === 0, needsBadgeClip, reasons };
 }
 function publicRecords(entries) {
   const best = new Map();

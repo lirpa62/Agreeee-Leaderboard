@@ -21,6 +21,8 @@ test('NowLoading validates its own time/date/league rules without changing the o
   for(const extra of [{kind:'speedrun'},{hasClearBadge:false},{isCasual:true},{clearDate:'2026-02-30'},{clearDate:'2999-01-01'},{clipUrl:'https://chzzk.naver.com.evil.invalid/clips/abcde'},{gameTime:{hours:0,minutes:0,seconds:60}}])assert.equal(validate(body(extra)).ok,false);
   assert.equal(validate(body({kind:'shortcut',hasClearBadge:false,isShortcut:true})).ok,true);
   assert.equal(validate(body({kind:'shortcut',isShortcut:false})).ok,false);
+  assert.equal(validate(body({kind:'shortcut',isShortcut:true,hasClearBadge:true})).ok,false);
+  assert.equal(validate(body({kind:'shortcut',isShortcut:true,hasClearBadge:false,isRetry:true})).ok,false);
   const original=require('../src/validate');
   assert.equal(original.THRESHOLDS.record,10000);
   assert.equal(original.THRESHOLDS.speedrun,3000);
@@ -30,7 +32,10 @@ test('automatic approval requires independent matching frames, main badge, name,
   for(const extra of [{followers:2999},{followers:null},{channelId:'other'},{nameMatch:false},{times:[{seconds:7227,frame:'same'},{seconds:7227,frame:'same'}]},{times:[{seconds:7227,frame:'one'},{seconds:7228,frame:'two'}]},{clearBadgeFrames:[]},{error:'unavailable'}])assert.equal(decide(p,report(extra)).approved,false);
   assert.equal(decide(payload({hasTrueEndingBadge:true}),report()).approved,false);
   assert.equal(decide(payload({isRetry:true}),report()).approved,false);
-  assert.equal(decide(payload({kind:'shortcut',isShortcut:true}),report()).approved,false);
+  const cup=payload({kind:'shortcut',isShortcut:true,hasClearBadge:false});
+  assert.equal(decide(cup,report({clearBadgeFrames:[],loadingBadgeFrames:[{frame:'a'},{frame:'b'}]})).approved,true);
+  assert.equal(decide(cup,report({loadingBadgeFrames:[]})).approved,false);
+  assert.equal(decide(p,report({clearBadgeFrames:[],loadingBadgeFrames:[{frame:'a'},{frame:'b'}]})).needsBadgeClip,true);
 });
 test('public output keeps the best per league and dates do not break ties',()=>{
   const p=payload();
@@ -88,4 +93,49 @@ test('isolated API queues OCR, approves only confirmed evidence, and requires ad
   assert.equal((await post(`/api/admin/nowloading/entries/${created.id}/revoke`,{confirmed:true},{'x-test-admin':'yes','Origin':'http://other.test'})).status,403);
   assert.equal((await post(`/api/admin/nowloading/entries/${created.id}/revoke`,{confirmed:true},{'x-test-admin':'yes','Origin':'http://admin.test'})).status,200);
   assert.equal(store.get(created.id).status,'rejected');await service.flush();assert.ok(pushes>0);
+});
+
+test('VOD-only submissions enter manual review immediately without calling OCR',async t=>{
+  const dir=temporary(t),store=createStore(dir);let calls=0;
+  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>({ok:true})},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{}},verifier:async()=>{calls++;throw new Error('OCR must not run');}});
+  const app=express();app.use(express.json());app.use('/api/nowloading',service.publicRouter);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));service.close();});
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const response=await fetch(base+'/api/nowloading/submissions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body({clipUrl:'',vodUrl:'https://chzzk.naver.com/video/12345'}))});
+  assert.equal(response.status,202);const created=await response.json();
+  assert.equal(created.status,'review');await service.work();assert.equal(calls,0);
+  const row=store.get(created.id);assert.equal(row.report.manualOnly,true);assert.match(row.note,/OCR 없이/);
+  const status=await (await fetch(base+`/api/nowloading/submissions/${created.id}`)).json();
+  assert.equal(status.entry.evidenceType,'vod');assert.equal(status.entry.needsBadgeClip,false);
+  const {verify}=require('../src/nowloadingVerifier');
+  const report=await verify(row.payload,{getChannelById(){throw new Error('VOD should not resolve video or channel');}});
+  assert.equal(report.manualOnly,true);assert.equal(report.approved,false);
+});
+
+test('only the submitter with fresh captcha can add a missing badge clip and requeue OCR',async t=>{
+  const dir=temporary(t),store=createStore(dir);let validCaptcha=true,calls=0;
+  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>({ok:validCaptcha,reason:'captcha'})},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{}},verifier:async p=>{
+    calls++;const r=report({clearBadgeFrames:p.badgeClipUrl?[{frame:'a'},{frame:'b'}]:[]});const result=decide(p,r);return {...r,...result,automatic:result.approved};
+  }});
+  const app=express();app.use(express.json());app.use('/api/nowloading',service.publicRouter);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));service.close();});
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const post=(url,data)=>fetch(base+url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const created=await (await post('/api/nowloading/submissions',body())).json();
+  for(let i=0;i<100&&store.get(created.id).status!=='review';i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(store.get(created.id).report.needsBadgeClip,true);assert.match(store.get(created.id).note,/관리자 승인까지 보류/);
+  const path=`/api/nowloading/submissions/${created.id}/evidence`;
+  const evidence={token:created.token,badgeClipUrl:'https://chzzk.naver.com/clips/xVesSKVEEg',captchaToken:'fresh'};
+  assert.equal((await post(path,{...evidence,token:'another-browser'})).status,403);
+  assert.equal((await post(path,{...evidence,badgeClipUrl:'https://attacker.invalid/video'})).status,400);
+  validCaptcha=false;assert.equal((await post(path,evidence)).status,403);validCaptcha=true;
+  assert.equal((await post(path,evidence)).status,202);
+  for(let i=0;i<100&&store.get(created.id).status!=='approved';i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(store.get(created.id).status,'approved');assert.equal(calls,2);
+  assert.equal(store.get(created.id).payload.badgeClipUrl,evidence.badgeClipUrl);
+  assert.equal((await post(path,evidence)).status,409);
+  const status=await (await fetch(base+`/api/nowloading/submissions/${created.id}`)).json();
+  assert.equal(status.entry.token_hash,undefined);assert.equal(status.entry.token,undefined);
 });
