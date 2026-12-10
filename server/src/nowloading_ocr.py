@@ -76,8 +76,15 @@ def recognize(image, frame):
             return sum(all(c>215 for c in p) if bright else all(c<45 for c in p) for p in pixels)/(48*48)
     time_box=(.35,.48,.95,.98)
     badge_box=(.5,.1,.99,.46)
-    rows=[]
-    if fraction(time_box,False)>.35: rows.extend(lines(image,time_box))
+    time_rows=lines(image,time_box) if fraction(time_box,False)>.35 else []
+    time_pattern=r'\s*\d{1,3}\s*[:：]\s*\d{2}\s*[:：]\s*\d{2}\s*'
+    time_labels=[r for r in time_rows if '쓴시간' in normalized(r['text'])]
+    paired_time=any(re.fullmatch(time_pattern,r['text']) and r['confidence']>=75
+        and any(abs(r['x']-label['x'])<.15 and 0<=r['y']-label['y']<=.18 for label in time_labels) for r in time_rows)
+    # Ending credits can scroll the result upward, outside the fast lower crop.
+    if not paired_time and any('loading' in normalized(r['text']) or '쓴시간' in normalized(r['text']) or re.fullmatch(time_pattern,r['text']) for r in time_rows):
+        time_rows.extend(lines(image,(.35,.18,.95,.98)))
+    rows=list(time_rows)
     if not visual['mainClear'] and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
     has_label=any('쓴시간' in normalized(r['text']) for r in rows)
     has_time=any(re.fullmatch(r'\s*\d{1,3}\s*[:：]\s*\d{2}\s*[:：]\s*\d{2}\s*',r['text']) and r['confidence']>=75 for r in rows)
