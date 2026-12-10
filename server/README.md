@@ -38,6 +38,7 @@ node src/server.js
 | `GIT_AUTO_PUSH` | 커밋 후 자동 푸시 (기본 false) |
 | `TURNSTILE_SITE_KEY` | 캡차 사이트 키 (공개값) |
 | `TURNSTILE_SECRET` | 캡차 시크릿 키 |
+| `TURNSTILE_HOSTNAMES` | 토큰 발급을 허용할 프런트엔드 hostname (쉼표 구분, 프로토콜·경로 제외) |
 | `DISCORD_WEBHOOK_URL` | Discord 알림 웹훅 (비우면 비활성화) |
 | `ADMIN_PUBLIC_URL` | 알림에 표시할 관리자 화면 주소 |
 
@@ -83,14 +84,18 @@ node src/server.js
 ```
 TURNSTILE_SITE_KEY=0x4AAAAAAA...
 TURNSTILE_SECRET=0x4AAAAAAA...
+TURNSTILE_HOSTNAMES=agreeee-leaderboard.netlify.app,nowloading-leaderboard.pages.dev
 ```
 
 사이트 키는 서버가 `GET /api/config` 로 내려주므로 폼 코드를 고칠 필요가 없습니다.
 
 **동작**
 
-- `TURNSTILE_SECRET` 이 없으면 캡차가 **꺼진 채로** 동작하며 서버 시작 시 경고가 뜹니다.
-  로컬 개발 편의를 위한 것이니 공개 배포 전에 반드시 설정하세요.
+- 로컬 개발에서 시크릿이 없을 때만 검증을 건너뜁니다.
+  `NODE_ENV=production`에서는 시크릿 또는 허용 hostname 설정이 없으면 제출을 거부합니다.
+- Siteverify의 `success === true`와 함께 `action=record_submission`,
+  `TURNSTILE_HOSTNAMES`에 포함된 `hostname`을 확인합니다. 운영에서는
+  `localhost`와 루프백 주소로 발급된 토큰을 허용하지 않습니다.
 - 검증은 다른 모든 처리보다 **먼저** 수행합니다. 봇이 치지직 API 조회나
   DB 쓰기를 유발하지 못하게 하기 위함입니다.
 - Cloudflare 검증 서버에 연결하지 못하면 **제출을 거부**합니다.

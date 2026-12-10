@@ -481,7 +481,7 @@ app.post(
     );
     if (!captchaResult.ok) {
       notify.recordRejection(`캡차 실패 — ${captchaResult.reason}`);
-      return res.status(400).json({ ok: false, errors: [captchaResult.reason] });
+      return res.status(403).json({ ok: false, errors: [captchaResult.reason] });
     }
 
     const checked = validateSubmission(req.body || {});

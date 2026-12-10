@@ -117,6 +117,7 @@ cat <<EOF
    - ADMIN_PASSWORD      : 관리자 비밀번호
    - TURNSTILE_SITE_KEY  : Cloudflare Turnstile 사이트 키
    - TURNSTILE_SECRET    : Turnstile 시크릿 키
+   - TURNSTILE_HOSTNAMES : agreeee-leaderboard.netlify.app,nowloading-leaderboard.pages.dev
    - ALLOWED_ORIGINS     : https://agreeee-leaderboard.netlify.app
    - PORT                : 3000 (nginx 설정과 맞출 것)
 

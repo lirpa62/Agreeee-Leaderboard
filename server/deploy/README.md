@@ -93,6 +93,7 @@ ALLOWED_ORIGINS=https://agreeee-leaderboard.netlify.app
 
 TURNSTILE_SITE_KEY=0x4AAAAAAA...
 TURNSTILE_SECRET=0x4AAAAAAA...
+TURNSTILE_HOSTNAMES=agreeee-leaderboard.netlify.app,nowloading-leaderboard.pages.dev
 
 # 처음에는 꺼두고 git diff 로 결과를 확인하다가, 익숙해지면 켜세요.
 GIT_AUTO_COMMIT=false
