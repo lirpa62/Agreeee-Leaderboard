@@ -156,6 +156,18 @@ function requireAdmin(req, res, next) {
   res.status(401).json({ ok: false, error: "로그인이 필요합니다." });
 }
 
+// NowLoading uses an isolated store and publisher; the original game routes stay intact.
+const nowloadingService = require("./nowloading").createNowloading({
+  directory: process.env.DATA_DIR || path.join(__dirname, "..", "data"),
+  repoDir: process.env.NOWLOADING_REPO_DIR || path.join(__dirname, "..", "..", "..", "nowloading_leaderboard"),
+  enabled: process.env.NOWLOADING_ENABLED === "true",
+  captcha,
+  chzzk,
+  adminOrigin: process.env.ADMIN_ORIGIN || "https://agreeee-api.duckdns.org",
+});
+app.use("/api/nowloading", nowloadingService.publicRouter);
+app.use("/api/admin/nowloading", requireAdmin, nowloadingService.adminRouter);
+
 // ── 공개 API ────────────────────────────────────────────────────
 
 /**

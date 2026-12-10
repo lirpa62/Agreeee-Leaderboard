@@ -76,12 +76,12 @@ function extractChannelId(input) {
 }
 
 /** 채널 ID 로 상세 조회 (가장 정확한 경로) */
-async function getChannelById(channelId) {
+async function getChannelById(channelId, { fresh = false } = {}) {
   const id = String(channelId || "").toLowerCase();
   if (!/^[0-9a-f]{32}$/.test(id)) return null;
 
   const hit = cache.get(id);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
+  if (!fresh && hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
 
   const json = await fetchJson(`${API_BASE}/channels/${id}`);
   const c = json?.content;

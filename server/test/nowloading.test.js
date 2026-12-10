@@ -1,0 +1,91 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const {execFileSync}=require('node:child_process');
+const express=require('express');
+const {validate,decide,publicRecords}=require('../src/nowloadingRules');
+const {createStore}=require('../src/nowloadingStore');
+const {createPublisher}=require('../src/nowloadingPublish');
+const {createNowloading}=require('../src/nowloading');
+const channelId='0123456789abcdef0123456789abcdef';
+function body(extra={}) {return {kind:'record',streamerName:'검증',channelUrl:`https://chzzk.naver.com/${channelId}`,gameTime:{hours:2,minutes:0,seconds:27},clearDate:'2026-01-01',hasClearBadge:true,hasTrueEndingBadge:false,isCasual:false,clipUrl:'https://chzzk.naver.com/clips/kmywllNsxH',...extra};}
+function payload(extra={}) {const result=validate(body(extra));assert.equal(result.ok,true,JSON.stringify(result));return result.value;}
+function report(extra={}) {return {channelId,followers:3000,nameMatch:true,times:[{seconds:7227,frame:'one'},{seconds:7227,frame:'two'}],clearBadgeFrames:[{frame:'a'},{frame:'b'}],...extra};}
+function temporary(t) {const directory=fs.mkdtempSync(path.join(os.tmpdir(),'nowloading-test-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));return directory;}
+
+test('NowLoading validates its own time/date/league rules without changing the original game',()=>{
+  assert.equal(payload().seconds,7227);
+  assert.equal(validate(body({hasTrueEndingBadge:false})).ok,true);
+  for(const extra of [{kind:'speedrun'},{hasClearBadge:false},{isCasual:true},{clearDate:'2026-02-30'},{clearDate:'2999-01-01'},{clipUrl:'https://chzzk.naver.com.evil.invalid/clips/abcde'},{gameTime:{hours:0,minutes:0,seconds:60}}])assert.equal(validate(body(extra)).ok,false);
+  assert.equal(validate(body({kind:'shortcut',hasClearBadge:false,isShortcut:true})).ok,true);
+  assert.equal(validate(body({kind:'shortcut',isShortcut:false})).ok,false);
+  const original=require('../src/validate');
+  assert.equal(original.THRESHOLDS.record,10000);
+  assert.equal(original.THRESHOLDS.speedrun,3000);
+});
+test('automatic approval requires independent matching frames, main badge, name, owner and current followers',()=>{
+  const p=payload();assert.equal(decide(p,report()).approved,true);
+  for(const extra of [{followers:2999},{followers:null},{channelId:'other'},{nameMatch:false},{times:[{seconds:7227,frame:'same'},{seconds:7227,frame:'same'}]},{times:[{seconds:7227,frame:'one'},{seconds:7228,frame:'two'}]},{clearBadgeFrames:[]},{error:'unavailable'}])assert.equal(decide(p,report(extra)).approved,false);
+  assert.equal(decide(payload({hasTrueEndingBadge:true}),report()).approved,false);
+  assert.equal(decide(payload({isRetry:true}),report()).approved,false);
+  assert.equal(decide(payload({kind:'shortcut',isShortcut:true}),report()).approved,false);
+});
+test('public output keeps the best per league and dates do not break ties',()=>{
+  const p=payload();
+  const rows=[{id:1,payload:{...p,seconds:10,clearDate:'2026-12-01'}},{id:2,payload:{...p,seconds:20,clearDate:'2020-01-01'}},{id:3,payload:{...p,channelId:'second',seconds:10,clearDate:'2010-01-01'}},{id:4,payload:{...p,kind:'shortcut',seconds:5}}];
+  assert.deepEqual(publicRecords(rows).map(x=>x.id),[4,1,3]);
+  assert.deepEqual(publicRecords(rows.filter(x=>x.id!==1)).map(x=>x.id),[4,3,2]);
+});
+test('Git publisher deploys approval, retries failed push, and deploys revocation',async t=>{
+  const dir=temporary(t),repo=path.join(dir,'repo'),remote=path.join(dir,'remote.git');
+  fs.mkdirSync(repo);
+  const git=(...args)=>execFileSync('git',args,{cwd:repo,stdio:'pipe'}).toString().trim();
+  execFileSync('git',['init','--bare',remote],{stdio:'pipe'});git('init','-b','main');git('config','user.name','Test');git('config','user.email','test@example.invalid');git('remote','add','origin',remote);
+  fs.writeFileSync(path.join(repo,'data.js'),'globalThis.NOWLOADING_RECORDS=[];\n');git('add','.');git('commit','-m','initial');git('push','-u','origin','main');
+  const store=createStore(path.join(dir,'db'));t.after(()=>store.close());
+  const id=store.create(payload()).id;
+  store.change(id,'approved',{automatic:true},'confirmed','auto_approve');
+  const publisher=createPublisher(store,repo);
+  git('remote','set-url','origin',path.join(dir,'missing.git'));
+  await assert.rejects(publisher.flush());
+  assert.equal(store.publication().published,0);
+  git('remote','set-url','origin',remote);
+  await publisher.flush();assert.equal(store.publication().published,2);
+  assert.ok(fs.readFileSync(path.join(repo,'data.js'),'utf8').includes('"id": 1'));
+  // A normal frontend commit must not block later automatic record publication.
+  const editor=path.join(dir,'editor');
+  execFileSync('git',['clone','-b','main',remote,editor],{stdio:'pipe'});
+  const edit=(...args)=>execFileSync('git',args,{cwd:editor,stdio:'pipe'});
+  edit('config','user.name','Editor');edit('config','user.email','editor@example.invalid');
+  fs.writeFileSync(path.join(editor,'index.html'),'updated frontend');
+  edit('add','index.html');edit('commit','-m','frontend update');edit('push','origin','main');
+  store.change(id,'rejected',null,'incorrect','revoke');await publisher.flush();
+  assert.equal(fs.readFileSync(path.join(repo,'index.html'),'utf8'),'updated frontend');
+  assert.equal(store.publication().published,3);
+  assert.ok(!fs.readFileSync(path.join(repo,'data.js'),'utf8').includes('"id": 1'));
+  assert.ok(store.get(id).published_at);
+});
+
+test('isolated API queues OCR, approves only confirmed evidence, and requires admin origin for revocation',async t=>{
+  const dir=temporary(t),store=createStore(dir);let accepted=true,pushes=0;
+  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>accepted?{ok:true}:{ok:false,reason:'captcha'}},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{pushes++;}},verifier:async()=>({...report(),approved:true,automatic:true})});
+  const app=express();app.use(express.json());app.use('/api/nowloading',service.publicRouter);
+  app.use('/api/admin/nowloading',(req,res,next)=>req.get('x-test-admin')==='yes'?next():res.sendStatus(401),service.adminRouter);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));service.close();});
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const post=(url,data,headers={})=>fetch(base+url,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(data)});
+  accepted=false;assert.equal((await post('/api/nowloading/submissions',body())).status,403);accepted=true;
+  const response=await post('/api/nowloading/submissions',body());assert.equal(response.status,202);const created=await response.json();
+  for(let i=0;i<100&&store.get(created.id).status!=='approved';i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(store.get(created.id).status,'approved');
+  const status=await (await fetch(base+`/api/nowloading/submissions/${created.id}`)).json();
+  assert.equal(status.entry.automatic,true);assert.equal(status.entry.token_hash,undefined);assert.equal(status.entry.payload,undefined);
+  assert.equal((await fetch(base+'/api/nowloading/submissions/not-an-id')).status,404);
+  assert.equal((await fetch(base+'/api/admin/nowloading/entries')).status,401);
+  assert.equal((await post(`/api/admin/nowloading/entries/${created.id}/revoke`,{confirmed:true},{'x-test-admin':'yes','Origin':'http://other.test'})).status,403);
+  assert.equal((await post(`/api/admin/nowloading/entries/${created.id}/revoke`,{confirmed:true},{'x-test-admin':'yes','Origin':'http://admin.test'})).status,200);
+  assert.equal(store.get(created.id).status,'rejected');await service.flush();assert.ok(pushes>0);
+});

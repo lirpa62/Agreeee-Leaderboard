@@ -304,42 +304,50 @@ bash ~/agreeee_leaderboard/server/deploy/auto-deploy.sh
 
 ## 여러 게임 지원
 
-후속작이 나오면 리더보드는 **저장소와 Netlify 배포를 나누되 제출 서버는
-하나**를 씁니다. OCI 프리티어 인스턴스가 하나뿐이라 서버를 둘 띄울
-이유가 없고, 제출량도 많지 않습니다.
-
-**설정**
+전작은 기존 API·DB·Netlify 배포를 유지합니다. NowLoading은 같은 OCI 서버에서
+별도 `/api/nowloading` API와 `nowloading.db`를 사용하고 Cloudflare Pages로 배포합니다.
 
 ```ini
-# 기존 게임 (지금까지와 동일)
-DATA_JS_PATH=/home/ubuntu/agreeee_leaderboard/data.js
-REPO_DIR=/home/ubuntu/agreeee_leaderboard
-
-# 후속작 — 이 줄이 있을 때만 활성화됩니다
+NOWLOADING_ENABLED=true
 NOWLOADING_DATA_JS_PATH=/home/ubuntu/nowloading_leaderboard/data.js
 NOWLOADING_REPO_DIR=/home/ubuntu/nowloading_leaderboard
 ```
 
-**사용**
+기본값은 비활성화입니다. 활성화하기 전에 아래 도구와 전용 Git 저장소를 준비합니다.
 
-API 에 `game` 을 붙이면 그 게임으로 처리됩니다. 생략하면 `agreeee` 이므로
-**기존 클라이언트는 고칠 필요가 없습니다.**
-
-```
-POST /api/submissions            { "game": "nowloading", ... }
-GET  /api/submissions/pending?game=nowloading
-GET  /api/streamers?game=nowloading&q=...
-GET  /api/admin/submissions?game=nowloading
-POST /api/admin/publish?game=nowloading
+```bash
+sudo apt-get install --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-kor python3-pil
 ```
 
-**설계상 주의한 점**
+NowLoading 저장소에는 해당 저장소에만 쓰기 가능한 SSH 배포 키를 설정합니다.
+발행기는 전작의 전역 Git 설정을 사용하지 않습니다. 원격 main을 가져와 리베이스한
+뒤 일반 푸시하며, 충돌·실패 시 강제 푸시 없이 오류를 남기고 재시도합니다.
+두 게임의 저장소와 DB를 함께 백업해야 합니다.
 
-- 개별 건 처리(승인·반려·되돌리기)는 **요청이 아니라 제출에 기록된
-  `game` 을 씁니다.** 요청 파라미터를 믿으면 다른 게임의 `data.js` 를
-  고칠 수 있습니다.
-- 미발행 목록·발행은 반드시 게임별로 나뉩니다. 섞이면 한 게임의 승인이
-  다른 게임의 `data.js` 커밋에 딸려 들어갑니다.
-- 중복 제출 검사도 게임별입니다. 같은 스트리머가 두 게임에 각각 제출할
-  수 있어야 합니다.
-- 모르는 `game` 값은 조용히 기본 게임으로 처리합니다.
+| 경로 | 기능 |
+| --- | --- |
+| `GET /api/nowloading/config` | 접수 활성화 여부·공개 Turnstile 키 |
+| `POST /api/nowloading/submissions` | Turnstile 확인 후 비동기 판독 접수 |
+| `GET /api/nowloading/submissions/:id` | 접수·검토·Git 발행 상태 |
+| `GET /api/nowloading/pending` | 공개 검토 대기 목록 |
+| `/admin/nowloading.html` | 기존 패스키 MFA로 보호되는 NowLoading 관리 화면 |
+| `/api/admin/nowloading/*` | 관리자 승인·반려·재판독·등재 취소·즉시 발행 |
+
+FFmpeg로 공개 치지직 클립의 프레임을 추출하고 Tesseract의 한국어·영어 OCR을
+실행합니다. 결과 시간과 본편 클리어 배지 설명이 여러 프레임에서 확인되고,
+입력 시간·채널명·클립 소유 채널·현재 팔로워 3,000명 조건이 일치할 때만
+명예의 전당 기록을 자동 승인합니다. 첫 번째 Loading 배지는 본편 배지로 인정하지
+않습니다. 선택 엔딩·노풍선 재도전·풍선컵·다시보기·판독 불확실 기록은 관리자 검토로
+보냅니다. 자동 등재도 사후 확인으로 취소할 수 있습니다.
+
+작업은 한 번에 한 건, 클립당 3분·150MiB로 제한합니다. 다운로드 60초,
+클립 OCR 240초 제한이며 성공·실패 후 임시 파일을 정리합니다. 재시작 시 진행 중인
+작업은 대기로 복구합니다. SQLite에 판독 결과와 관리자 처리 이력을 남깁니다.
+
+승인·취소 변경은 30초 간격으로 묶어 `data.js`를 생성하고 GitHub에 푸시합니다.
+같은 채널·리그에서는 가장 빠른 승인 기록을 표시합니다. 클리어 날짜는 순위에
+사용하지 않습니다. Git 발행 완료와 Pages 빌드 완료는 다른 상태입니다.
+발행 오류는 관리자 화면에서 확인하고 재시도할 수 있습니다.
+
+전환 전 `/api/submissions?game=nowloading` 경로는 사용하지 않습니다.
+기존 agreeee 클라이언트와 관리자 로그인·패스키는 그대로 유지합니다.

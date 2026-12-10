@@ -1,0 +1,93 @@
+const express = require('express');
+const { createStore } = require('./nowloadingStore');
+const { createPublisher } = require('./nowloadingPublish');
+const { validate } = require('./nowloadingRules');
+const { verify } = require('./nowloadingVerifier');
+const limiter = require('./rateLimit');
+
+function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, enabled = false,
+  store = createStore(directory), publisher = createPublisher(store,repoDir), verifier = verify }) {
+  const publicRouter = express.Router(), adminRouter = express.Router();
+  let busy=false, stopped=false;
+  const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
+    kind:row.kind,gameTime:row.payload.gameTime,clearDate:row.payload.clearDate,
+    message:row.note || '',createdAt:row.created_at,publishedAt:row.published_at,
+    automatic:row.report?.automatic === true});
+  async function flush() {
+    if (!enabled) return;
+    try { await publisher.flush(); }
+    catch { console.error('[NowLoading] Git 발행 실패. 다음 주기에 재시도합니다.'); }
+  }
+  async function work() {
+    if (busy || stopped || !enabled) return;
+    const row=store.claim();
+    if (!row) return;
+    busy=true;
+    try {
+      const report=await verifier(row.payload,chzzk);
+      if (store.get(row.id)?.status !== 'processing') return;
+      store.change(row.id,report.approved ? 'approved' : 'review',report,
+        report.approved ? '시간·본편 클리어 배지·채널·팔로워 자동 검증을 통과했습니다.' : (report.reasons || []).join(' '),
+        report.approved ? 'auto_approve' : 'manual_review');
+    } catch {
+      if (store.get(row.id)?.status === 'processing') store.change(row.id,'review',null,'자동 판독을 완료하지 못해 관리자 확인이 필요합니다.','manual_review');
+    } finally {busy=false;}
+  }
+  publicRouter.get('/config',(_req,res)=>res.json({ok:true,enabled,automatic:enabled,siteKey:process.env.TURNSTILE_SITE_KEY || '',followerMinimum:3000}));
+  publicRouter.post('/submissions',limiter({windowMs:600000,max:5}),async(req,res)=>{
+    if (!enabled) return res.status(503).json({ok:false,errors:['기록 접수를 준비 중입니다.']});
+    const checked=validate(req.body || {});
+    if (!checked.ok) return res.status(400).json(checked);
+    const result=await captcha.verify(req.body.captchaToken,req.ip);
+    if (!result.ok) return res.status(403).json({ok:false,errors:[result.reason]});
+    if (store.list('queued').length >= 20) return res.status(429).set('Retry-After','120').json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
+    const created=store.create(checked.value);
+    if (created.duplicate) return res.status(409).json({ok:false,errors:['이 채널의 같은 리그 기록을 이미 검토 중입니다.'],id:created.duplicate});
+    res.status(202).json({ok:true,...created,status:'queued'});
+    setImmediate(()=>{work().catch(()=>{});});
+  });
+  publicRouter.get('/submissions/:id',limiter({windowMs:60000,max:60}),(req,res)=>{
+    const id=Number(req.params.id);
+    const row=Number.isSafeInteger(id) && id>0 ? safe(store.get(id)) : null;
+    if (!row) return res.status(404).json({ok:false,error:'접수 번호를 찾을 수 없습니다.'});
+    res.set('Cache-Control','no-store').json({ok:true,entry:row});
+  });
+  publicRouter.get('/pending',limiter({windowMs:60000,max:60}),(_req,res)=>{
+    res.set('Cache-Control','public,max-age=30').json({ok:true,rows:['queued','processing','review'].flatMap(status=>store.list(status)).slice(0,30).map(safe)});
+  });
+  adminRouter.use((req,res,next)=>{
+    res.set('Cache-Control','no-store');
+    if (!['GET','HEAD'].includes(req.method) && req.get('origin') !== adminOrigin) return res.status(403).json({ok:false,error:'관리자 페이지에서만 처리할 수 있습니다.'});
+    next();
+  });
+  adminRouter.get('/entries',(_req,res)=>res.json({ok:true,rows:store.list().map(row=>({
+    ...safe(row),payload:row.payload,report:row.report,
+  })),publication:store.publication()}));
+  adminRouter.post('/entries/:id/:action',async(req,res)=>{
+    const id=Number(req.params.id);
+    const row=Number.isSafeInteger(id) && id>0 ? store.get(id) : null;
+    if (!row) return res.status(404).json({ok:false,error:'기록을 찾을 수 없습니다.'});
+    const action=req.params.action;
+    if (!['approve','reject','revoke','retry'].includes(action)) return res.sendStatus(404);
+    if (req.body?.confirmed !== true) return res.status(400).json({ok:false,error:'증빙 확인을 완료해 주세요.'});
+    if (action === 'approve' && row.status !== 'review') return res.status(409).json({ok:false,error:'관리자 검토 대기 기록만 승인할 수 있습니다.'});
+    if (action === 'revoke' && row.status !== 'approved') return res.status(409).json({ok:false,error:'등재된 기록만 취소할 수 있습니다.'});
+    if (action === 'retry' && row.status !== 'review') return res.status(409).json({ok:false,error:'관리자 검토 대기 기록만 재판독할 수 있습니다.'});
+    if (action === 'reject' && !['review','queued','processing'].includes(row.status)) return res.status(409).json({ok:false,error:'검토 중인 기록만 반려할 수 있습니다.'});
+    const status={approve:'approved',reject:'rejected',revoke:'rejected',retry:'queued'}[action];
+    const note=String(req.body?.note || '').trim().slice(0,500);
+    const report=action === 'approve' ? {...row.report,automatic:false} : row.report;
+    const updated=store.change(row.id,status,report,note || (action === 'revoke' ? '관리자 확인으로 등재가 취소되었습니다.' : '관리자가 처리했습니다.'),action);
+    // Only committed data is public. Revocation also schedules a new Git publication.
+    res.json({ok:true,entry:safe(updated)});
+  });
+  adminRouter.post('/publish',async(_req,res)=>{
+    try {await publisher.flush();res.json({ok:true,publication:store.publication()});}
+    catch {res.status(502).json({ok:false,error:'Git 발행에 실패했습니다. 서버 연결을 확인한 뒤 다시 시도해 주세요.'});}
+  });
+  const workerTimer=setInterval(()=>{work().catch(()=>{});},2000);workerTimer.unref();
+  const publishTimer=setInterval(()=>{flush().catch(()=>{});},30000);publishTimer.unref();
+  if (enabled) setImmediate(()=>{work().catch(()=>{});flush().catch(()=>{});});
+  return {publicRouter,adminRouter,work,flush,store,close(){stopped=true;clearInterval(workerTimer);clearInterval(publishTimer);store.close();}};
+}
+module.exports = { createNowloading };
