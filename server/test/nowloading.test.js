@@ -69,13 +69,14 @@ test('Git publisher deploys approval, retries failed push, and deploys revocatio
   store.change(id,'rejected',null,'incorrect','revoke');await publisher.flush();
   assert.equal(fs.readFileSync(path.join(repo,'index.html'),'utf8'),'updated frontend');
   assert.equal(store.publication().published,3);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo,'records.json'),'utf8')),{version:1,revision:3,recordIds:[]});
   assert.ok(!fs.readFileSync(path.join(repo,'data.js'),'utf8').includes('"id": 1'));
   assert.ok(store.get(id).published_at);
 });
 
 test('isolated API queues OCR, approves only confirmed evidence, and requires admin origin for revocation',async t=>{
   const dir=temporary(t),store=createStore(dir);let accepted=true,pushes=0;
-  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>accepted?{ok:true}:{ok:false,reason:'captcha'}},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{pushes++;}},verifier:async()=>({...report(),approved:true,automatic:true})});
+  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>accepted?{ok:true}:{ok:false,reason:'captcha'}},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{pushes++;}},deploymentProbe:async()=>({version:1,revision:2,recordIds:[1]}),verifier:async()=>({...report(),approved:true,automatic:true})});
   const app=express();app.use(express.json());app.use('/api/nowloading',service.publicRouter);
   app.use('/api/admin/nowloading',(req,res,next)=>req.get('x-test-admin')==='yes'?next():res.sendStatus(401),service.adminRouter);
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
@@ -88,6 +89,9 @@ test('isolated API queues OCR, approves only confirmed evidence, and requires ad
   assert.equal(store.get(created.id).status,'approved');
   const status=await (await fetch(base+`/api/nowloading/submissions/${created.id}`)).json();
   assert.equal(status.entry.automatic,true);assert.equal(status.entry.token_hash,undefined);assert.equal(status.entry.payload,undefined);
+  assert.equal(status.entry.liveStatus,'waiting');store.published(2);
+  const deployed=await (await fetch(base+`/api/nowloading/submissions/${created.id}`)).json();
+  assert.equal(deployed.entry.liveStatus,'listed');
   assert.equal((await fetch(base+'/api/nowloading/submissions/not-an-id')).status,404);
   assert.equal((await fetch(base+'/api/admin/nowloading/entries')).status,401);
   assert.equal((await post(`/api/admin/nowloading/entries/${created.id}/revoke`,{confirmed:true},{'x-test-admin':'yes','Origin':'http://other.test'})).status,403);
@@ -138,4 +142,42 @@ test('only the submitter with fresh captcha can add a missing badge clip and req
   assert.equal((await post(path,evidence)).status,409);
   const status=await (await fetch(base+`/api/nowloading/submissions/${created.id}`)).json();
   assert.equal(status.entry.token_hash,undefined);assert.equal(status.entry.token,undefined);
+});
+
+test('deployment completion needs the published revision and distinguishes a superseded best record',async()=>{
+  const {createDeploymentProbe,liveStatus}=require('../src/nowloadingDeployment');
+  const row={id:7,revision:3,published_at:'2026-01-01'};
+  assert.equal(liveStatus(row,null),'waiting');
+  assert.equal(liveStatus(row,{revision:2,recordIds:[7]}),'waiting');
+  assert.equal(liveStatus(row,{revision:3,recordIds:[7]}),'listed');
+  assert.equal(liveStatus(row,{revision:4,recordIds:[8]}),'superseded');
+  assert.equal(liveStatus({...row,published_at:null},{revision:3,recordIds:[7]}),'waiting');
+  let calls=0,clock=0,fail=false;
+  const probe=createDeploymentProbe({now:()=>clock,fetchImpl:async()=>{
+    calls++;await new Promise(resolve=>setTimeout(resolve,5));
+    if(fail)throw new Error('offline');
+    return {ok:true,text:async()=>JSON.stringify({version:1,revision:3,recordIds:[7]})};
+  }});
+  const results=await Promise.all([probe(),probe(),probe()]);assert.equal(calls,1);assert.equal(results[0].revision,3);
+  await probe();assert.equal(calls,1);
+  clock=11000;fail=true;assert.equal((await probe()).revision,3);assert.equal(calls,2);
+  clock=22000;fail=false;await probe();assert.equal(calls,3);
+});
+
+test('manifest migration keeps approved records, enriches public profiles and retries a failed first push',async t=>{
+  const dir=temporary(t),repo=path.join(dir,'repo'),remote=path.join(dir,'remote.git');fs.mkdirSync(repo);
+  const git=(...args)=>execFileSync('git',args,{cwd:repo,stdio:'pipe'}).toString().trim();
+  execFileSync('git',['init','--bare',remote],{stdio:'pipe'});git('init','-b','main');git('config','user.name','Test');git('config','user.email','test@example.invalid');git('remote','add','origin',remote);
+  fs.writeFileSync(path.join(repo,'data.js'),'globalThis.NOWLOADING_RECORDS=[];\n');git('add','.');git('commit','-m','legacy feed');git('push','-u','origin','main');
+  const store=createStore(path.join(dir,'db'));t.after(()=>store.close());
+  const id=store.create(payload()).id;store.change(id,'approved',{},'confirmed','approve');store.published(2);
+  let lookups=0;
+  const publisher=createPublisher(store,repo,{profileLookup:async()=>{lookups++;return {channelImageUrl:'https://nng-phinf.pstatic.net/public-profile.png'};}});
+  git('remote','set-url','origin',path.join(dir,'missing.git'));await assert.rejects(publisher.flush());
+  assert.equal(store.publication().published,2);
+  git('remote','set-url','origin',remote);await publisher.flush();
+  assert.equal(lookups,1);assert.equal(store.get(id).status,'approved');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo,'records.json'),'utf8')),{version:1,revision:2,recordIds:[id]});
+  assert.ok(fs.readFileSync(path.join(repo,'data.js'),'utf8').includes('public-profile.png'));
+  assert.equal(git('rev-list','--count','origin/main..HEAD'),'0');
 });

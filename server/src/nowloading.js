@@ -4,9 +4,11 @@ const { createPublisher } = require('./nowloadingPublish');
 const { validate, clipId, decide } = require('./nowloadingRules');
 const { verify } = require('./nowloadingVerifier');
 const limiter = require('./rateLimit');
+const { createDeploymentProbe, liveStatus }=require('./nowloadingDeployment');
 
 function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, enabled = false,
-  store = createStore(directory), publisher = createPublisher(store,repoDir), verifier = verify }) {
+  store = createStore(directory), publisher = createPublisher(store,repoDir,{profileLookup:id=>chzzk.getChannelById(id,{fresh:true})}), verifier = verify,
+  deploymentProbe=createDeploymentProbe() }) {
   const publicRouter = express.Router(), adminRouter = express.Router();
   let busy=false, stopped=false;
   const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
@@ -68,11 +70,13 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     res.status(202).json({ok:true,id,status:'queued'});
     setImmediate(()=>{work().catch(()=>{});});
   });
-  publicRouter.get('/submissions/:id',limiter({windowMs:60000,max:60}),(req,res)=>{
+  publicRouter.get('/submissions/:id',limiter({windowMs:60000,max:60}),async(req,res)=>{
     const id=Number(req.params.id);
-    const row=Number.isSafeInteger(id) && id>0 ? safe(store.get(id)) : null;
+    const row=Number.isSafeInteger(id) && id>0 ? store.get(id) : null;
     if (!row) return res.status(404).json({ok:false,error:'접수 번호를 찾을 수 없습니다.'});
-    res.set('Cache-Control','no-store').json({ok:true,entry:row});
+    const entry=safe(row);
+    if(row.status==='approved')entry.liveStatus=liveStatus(row,row.published_at?await deploymentProbe():null);
+    res.set('Cache-Control','no-store').json({ok:true,entry});
   });
   publicRouter.get('/pending',limiter({windowMs:60000,max:60}),(_req,res)=>{
     res.set('Cache-Control','public,max-age=30').json({ok:true,rows:['queued','processing','review'].flatMap(status=>store.list(status)).slice(0,30).map(safe)});

@@ -69,10 +69,15 @@ function publicRecords(entries) {
       id: row.id, name: p.streamerName, channelId: p.channelId, channelUrl: p.channelUrl,
       kind: p.kind, seconds: p.seconds, gameTime: p.gameTime, clearDate: p.clearDate,
       color: p.color, hasClearBadge: p.hasClearBadge, hasTrueEndingBadge: p.hasTrueEndingBadge,
+      channelImageUrl: profileUrl(row.report?.channelImageUrl),
       isRetry: p.isRetry, clipUrl: p.clipUrl, badgeClipUrl: p.badgeClipUrl, vodUrl: p.vodUrl,
       automatic: row.report?.automatic === true,
     });
   }
   return [...best.values()].sort((a,b) => a.seconds - b.seconds || a.id - b.id);
 }
-module.exports = { validate, decide, publicRecords, clipId };
+function profileUrl(value) {
+  try {const url=new URL(value);return url.protocol==='https:' && /(^|\.)pstatic\.net$/i.test(url.hostname) && !url.username && !url.password ? url.href : null;}
+  catch{return null;}
+}
+module.exports = { validate, decide, publicRecords, clipId, profileUrl };

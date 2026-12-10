@@ -2,21 +2,40 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const execFile = promisify(require('node:child_process').execFile);
-const { publicRecords } = require('./nowloadingRules');
+const { publicRecords, profileUrl } = require('./nowloadingRules');
 
-function createPublisher(store, repoDir, { push = true } = {}) {
+function createPublisher(store, repoDir, { push = true, profileLookup } = {}) {
   let running = null;
+  const profiles=new Map();
   const git = async (...args) => (await execFile('git', args, {cwd:repoDir,timeout:30000,maxBuffer:1024*1024,env:{...process.env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_TERMINAL_PROMPT:'0'}})).stdout.trim();
   async function flush() {
     const state = store.publication();
-    if (state.revision === state.published) return;
+    const manifestPath=path.join(repoDir,'records.json');
+    if (state.revision === state.published) {
+      let valid=false;
+      try {const manifest=JSON.parse(await fs.readFile(manifestPath,'utf8'));valid=manifest.version===1 && manifest.revision===state.revision;}catch{}
+      // A migration commit whose first push failed must also be retried.
+      if(valid && (!push || await git('rev-list','--count','origin/main..HEAD')==='0'))return;
+    }
     const snapshot = publicRecords(store.approved());
+    if(profileLookup)for(const record of snapshot) {
+      if(record.channelImageUrl)continue;
+      const saved=profiles.get(record.channelId);
+      if(saved && Date.now()-saved.at<86400000){record.channelImageUrl=saved.url;continue;}
+      try {
+        const channel=await profileLookup(record.channelId);
+        record.channelImageUrl=profileUrl(channel?.channelImageUrl);
+        if(record.channelImageUrl)profiles.set(record.channelId,{url:record.channelImageUrl,at:Date.now()});
+      }catch{/* A missing profile does not prevent record publication. */}
+    }
     const output = path.join(repoDir, 'data.js');
     await fs.writeFile(output + '.tmp', `// Generated from reviewed NowLoading submissions.\nglobalThis.NOWLOADING_RECORDS = ${JSON.stringify(snapshot,null,2)};\n`, {mode:0o644});
     await fs.rename(output + '.tmp', output);
-    const dirty = await git('status','--porcelain','--','data.js');
+    await fs.writeFile(manifestPath+'.tmp',JSON.stringify({version:1,revision:state.revision,recordIds:snapshot.map(record=>record.id)},null,2)+'\n',{mode:0o644});
+    await fs.rename(manifestPath+'.tmp',manifestPath);
+    const dirty = await git('status','--porcelain','--','data.js','records.json');
     if (dirty) {
-      await git('add','--','data.js');
+      await git('add','--','data.js','records.json');
       await git('commit','-m',`Update NowLoading records (revision ${state.revision})`);
     }
     // Retry a previous push even when the commit already succeeded.

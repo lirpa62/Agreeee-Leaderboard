@@ -48,6 +48,7 @@ async function verify(payload, chzzk) {
   try {
     const channel = await chzzk.getChannelById(payload.channelId, {fresh:true});
     report.followers = channel?.followerCount ?? null;
+    report.channelImageUrl = channel?.channelImageUrl || null;
     report.nameMatch = compareNames(payload.streamerName,channel?.channelName).match === 'same';
     for (let index=0;index<clips.length;index++) {
       const id = clipId(clips[index]);
