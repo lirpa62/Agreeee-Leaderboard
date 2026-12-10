@@ -93,6 +93,8 @@ async function getChannelById(channelId) {
     followerCount: Number.isFinite(Number(c.followerCount))
       ? Number(c.followerCount)
       : null,
+    channelImageUrl: typeof c.channelImageUrl === "string" ? c.channelImageUrl : null,
+    verifiedMarkType: ["PARTNER", "CHALLENGER"].includes(c.verifiedMarkType) ? c.verifiedMarkType : null,
     verified: c.verifiedMark === true,
     source: "channelId",
   };
@@ -149,6 +151,8 @@ async function searchChannelByName(name) {
       followerCount: Number.isFinite(Number(c.followerCount))
         ? Number(c.followerCount)
         : null,
+      channelImageUrl: typeof c.channelImageUrl === "string" ? c.channelImageUrl : null,
+      verifiedMarkType: ["PARTNER", "CHALLENGER"].includes(c.verifiedMarkType) ? c.verifiedMarkType : null,
       verified: c.verifiedMark === true,
       source: "search",
     }));
