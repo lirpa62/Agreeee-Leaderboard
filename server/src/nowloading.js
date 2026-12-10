@@ -5,10 +5,11 @@ const { validate, clipId, decide } = require('./nowloadingRules');
 const { verify } = require('./nowloadingVerifier');
 const limiter = require('./rateLimit');
 const { createDeploymentProbe, liveStatus }=require('./nowloadingDeployment');
+const { createLegacyIndex }=require('./nowloadingLegacy');
 
 function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, enabled = false,
   store = createStore(directory), publisher = createPublisher(store,repoDir,{profileLookup:id=>chzzk.getChannelById(id,{fresh:true})}), verifier = verify,
-  deploymentProbe=createDeploymentProbe() }) {
+  deploymentProbe=createDeploymentProbe(), legacyIndex=createLegacyIndex() }) {
   const publicRouter = express.Router(), adminRouter = express.Router();
   let busy=false, stopped=false;
   const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
@@ -38,6 +39,16 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     } finally {busy=false;}
   }
   publicRouter.get('/config',(_req,res)=>res.json({ok:true,enabled,automatic:enabled,siteKey:process.env.TURNSTILE_SITE_KEY || '',followerMinimum:3000}));
+  publicRouter.get('/legacy',limiter({windowMs:60000,max:60}),(_req,res)=>{
+    try{res.set('Cache-Control','public,max-age=60').json({ok:true,channels:legacyIndex.channels()});}
+    catch{res.status(503).json({ok:false,error:'동의게임 기록을 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.'});}
+  });
+  publicRouter.get('/legacy/:channelId',limiter({windowMs:60000,max:60}),(req,res)=>{
+    const id=req.params.channelId;
+    if(!/^[a-f0-9]{32}$/i.test(id))return res.status(400).json({ok:false,error:'채널 ID를 확인해 주세요.'});
+    try{res.set('Cache-Control','public,max-age=60').json({ok:true,records:legacyIndex.records(id.toLowerCase())});}
+    catch{res.status(503).json({ok:false,error:'동의게임 기록을 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.'});}
+  });
   publicRouter.post('/submissions',limiter({windowMs:600000,max:5}),async(req,res)=>{
     if (!enabled) return res.status(503).json({ok:false,errors:['기록 접수를 준비 중입니다.']});
     const checked=validate(req.body || {});
