@@ -30,7 +30,7 @@ function createLegacyIndex({readData=()=>dataFile.readData(),now=Date.now}={}) {
       const ordered=source.filter(entry=>/\d+(?:\.\d+)?(?:시간|분|초)/.test(String(entry.row.gameTime))).sort((a,b)=>score(a,metric)-score(b,metric));
       const snapshots=ordered.map((entry,i)=>{
         const record=publicRecord(entry,data);
-        return {name:metric==='game'&&entry.category==='SPEEDRUN_DATA'?cleanName(record.name):record.name,rank:i+1,time:metric==='game'?record.gameTime:totalTime(score(entry,metric)),...(record.channelUrl?{channelUrl:record.channelUrl}:{}),...(record.color?{color:record.color}:{})};
+        return {name:metric==='game'&&entry.category==='SPEEDRUN_DATA'?cleanName(record.name):record.name,rank:i+1,time:metric==='game'?record.gameTime:totalTime(score(entry,metric)),...(record.channelUrl?{channelUrl:record.channelUrl}:{}),...(record.clipUrl?{clipUrl:record.clipUrl}:{}),...(record.color?{color:record.color}:{})};
       });
       return new Map(ordered.map((entry,i)=>[entry,{league,metric,rank:i+1,total:ordered.length,current:snapshots[i],previous:snapshots[i-1]||null,next:snapshots[i+1]||null}]));
     }

@@ -51,3 +51,29 @@ test('legacy ranking includes public rows without channel links and handles sing
  data={RECORD_DATA:[{name:'Target',channelUrl:'https://chzzk.naver.com/'+id,gameTime:'bad time'}]};clock=61000;assert.equal(index.records(id)[0].ranking,undefined);
  data={RECORD_DATA:[{name:'Only',channelUrl:'https://chzzk.naver.com/'+id,gameTime:'1분'}]};clock=122000;assert.equal(index.records(id)[0].ranking.rank,1);assert.equal(index.records(id)[0].ranking.next,null);
 });
+
+test('neighbor clips follow each ranked record and the winning speedrun attempt, not just the channel',()=>{
+ const a='a'.repeat(32),b='b'.repeat(32),url=id=>'https://chzzk.naver.com/'+id,clip=id=>'https://chzzk.naver.com/clips/'+id;
+ const index=createLegacyIndex({readData:()=>({
+  RECORD_DATA:[{name:'A',channelUrl:url(a),gameTime:'10분',tosTime:'1분',clipUrl:clip('hallA')},{name:'B',channelUrl:url(b),gameTime:'20분',tosTime:'1분',clipUrl:clip('hallB')}],
+  SHORTCUT_DATA:[{name:'A🎈',channelUrl:url(a),gameTime:'1분',clipUrl:clip('cupA')},{name:'B🎈',channelUrl:url(b),gameTime:'2분',clipUrl:clip('cupB')}],
+  SPEEDRUN_DATA:[{name:'A',channelUrl:url(a),gameTime:'7분',clipUrl:clip('oldSpeedA')},{name:'A',channelUrl:url(a),gameTime:'5분',clipUrl:clip('bestSpeedA')},{name:'B',channelUrl:url(b),gameTime:'12분',clipUrl:clip('speedB')}],
+ })});
+ const rows=index.records(a),hall=rows.find(row=>row.category==='RECORD_DATA').ranking,cup=rows.find(row=>row.category==='SHORTCUT_DATA').ranking;
+ assert.equal(hall.current.clipUrl,clip('hallA'));assert.equal(hall.next.clipUrl,clip('hallB'));
+ assert.equal(cup.current.clipUrl,clip('cupA'));assert.equal(cup.next.clipUrl,clip('cupB'));
+ const earlier=rows.find(row=>row.category==='SPEEDRUN_DATA'&&row.gameTime==='7분');
+ assert.equal(earlier.clipUrl,clip('oldSpeedA'));assert.equal(earlier.ranking.currentRecord,false);assert.equal(earlier.ranking.current.clipUrl,clip('bestSpeedA'));assert.equal(earlier.ranking.next.clipUrl,clip('speedB'));
+});
+test('neighbor clip exposure permits safe public evidence without a channel link and rejects unsafe URLs',()=>{
+ const url='https://chzzk.naver.com/'+id;
+ const index=createLegacyIndex({readData:()=>({RECORD_DATA:[
+  {name:'No channel',gameTime:'1분',clipUrl:'https://chzzk.naver.com/clips/publicEvidence'},
+  {name:'Target',channelUrl:url,gameTime:'2분',clipUrl:'javascript:alert(1)',privateNote:'secret'},
+  {name:'Credentials',gameTime:'3분',clipUrl:'https://user:password@chzzk.naver.com/clips/unsafe'},
+ ]})});
+ const ranking=index.records(id)[0].ranking;
+ assert.equal(ranking.previous.clipUrl,'https://chzzk.naver.com/clips/publicEvidence');assert.equal(ranking.previous.channelUrl,undefined);
+ assert.equal(ranking.current.clipUrl,undefined);assert.equal(ranking.next.clipUrl,undefined);assert.equal(ranking.current.privateNote,undefined);
+ assert.doesNotMatch(JSON.stringify(ranking),/javascript:|password|privateNote/);
+});
