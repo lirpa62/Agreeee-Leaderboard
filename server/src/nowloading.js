@@ -32,6 +32,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     busy=true;
     try {
       const report=await verifier(row.payload,chzzk);
+      // A manual decision takes precedence over a later OCR result.
       if (store.get(row.id)?.status !== 'processing') return;
       store.change(row.id,report.approved ? 'approved' : 'review',report,
         report.approved ? `시간·${row.kind==='shortcut'?'로딩 클리어':'본편 클리어'} 배지·채널·팔로워 자동 검증을 통과했습니다.` : (report.reasons || []).join(' '),
@@ -132,14 +133,17 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     if (!['approve','reject','revoke','retry'].includes(action)) return res.sendStatus(404);
     if (req.body?.version && req.body.version!==editVersion(row)) return res.status(409).json({ok:false,error:'기록이 변경되었습니다. 새로고침한 뒤 다시 처리해 주세요.'});
     if (req.body?.confirmed !== true) return res.status(400).json({ok:false,error:'증빙 확인을 완료해 주세요.'});
-    if (action === 'approve' && row.status !== 'review') return res.status(409).json({ok:false,error:'관리자 검토 대기 기록만 승인할 수 있습니다.'});
+    if (action === 'approve' && !['review','queued','processing'].includes(row.status)) return res.status(409).json({ok:false,error:'검토 대기·판독 대기·자동 판독 중인 기록만 승인할 수 있습니다.'});
     if (action === 'revoke' && row.status !== 'approved') return res.status(409).json({ok:false,error:'등재된 기록만 취소할 수 있습니다.'});
     if (action === 'retry' && row.status !== 'review') return res.status(409).json({ok:false,error:'관리자 검토 대기 기록만 재판독할 수 있습니다.'});
     if (action === 'reject' && !['review','queued','processing'].includes(row.status)) return res.status(409).json({ok:false,error:'검토 중인 기록만 반려할 수 있습니다.'});
     const status={approve:'approved',reject:'rejected',revoke:'rejected',retry:'queued'}[action];
     const note=String(req.body?.note || '').trim().slice(0,500);
     const report=action === 'approve' ? {...row.report,automatic:false} : row.report;
-    const updated=store.change(row.id,status,report,note || (action === 'revoke' ? '관리자 확인으로 등재가 취소되었습니다.' : '관리자가 처리했습니다.'),action);
+    const defaultNote=action==='approve'&&row.status!=='review'
+      ? '자동 판독 완료를 기다리지 않고 관리자가 증빙을 확인하여 승인했습니다.'
+      : action==='revoke'?'관리자 확인으로 등재가 취소되었습니다.':'관리자가 처리했습니다.';
+    const updated=store.change(row.id,status,report,note || defaultNote,action);
     // Only committed data is public. Revocation also schedules a new Git publication.
     res.json({ok:true,entry:safe(updated)});
   });

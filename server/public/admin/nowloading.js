@@ -45,6 +45,7 @@
     button.addEventListener('click',async()=>{
       if(drafts.has(row.id)){message('입력 중인 링크를 먼저 저장하거나 되돌려 주세요.','error');return;}
       const descriptions={approve:'증빙의 시간과 필수 배지, 채널 및 팔로워 조건을 확인했나요? 승인하면 리더보드에 반영됩니다.',retry:'현재 저장된 클립으로 자동 판독을 다시 진행할까요?',reject:'이 기록을 반려할까요?',revoke:'이 기록의 등재를 취소할까요? 리더보드에도 반영됩니다.'};
+      if(action==='approve'&&['queued','processing'].includes(row.status))descriptions.approve='자동 판독 완료를 기다리지 않고 관리자가 승인합니다.\n'+descriptions.approve;
       if(!await xpConfirm(`#${row.id} ${row.streamerName}\n${descriptions[action]}`,{title:label,okLabel:label,danger:['reject','revoke'].includes(action)}))return;
       button.disabled=true;
       try{await request(`/entries/${row.id}/${action}`,{confirmed:true,version:row.version,note:notes.get(row.id)||''});notes.delete(row.id);await refresh(false);message(`${label} 처리를 완료했습니다.`,'success');}
@@ -90,10 +91,8 @@
     const actions=document.createElement('div');actions.className='nl-actions';
     const edit=document.createElement('button');edit.type='button';edit.className='xp-button';edit.textContent='기록 수정';edit.disabled=row.status==='processing';
     edit.addEventListener('click',()=>openEditor(row));actions.append(edit);
-    if(row.status==='review'){
-      actions.append(actionButton('증빙 확인 후 승인','approve',row,'primary'));
-      if(row.payload.clipUrl||row.payload.badgeClipUrl)actions.append(actionButton('다시 자동 판독','retry',row));
-    }
+    if(['review','queued','processing'].includes(row.status))actions.append(actionButton(row.status==='review'?'증빙 확인 후 승인':'증빙 확인 후 바로 승인','approve',row,'primary'));
+    if(row.status==='review'&&(row.payload.clipUrl||row.payload.badgeClipUrl))actions.append(actionButton('다시 자동 판독','retry',row));
     if(['review','queued','processing'].includes(row.status))actions.append(actionButton('반려','reject',row,'danger'));
     if(row.status==='approved')actions.append(actionButton('등재 취소','revoke',row,'danger'));
     card.append(actions);return card;
