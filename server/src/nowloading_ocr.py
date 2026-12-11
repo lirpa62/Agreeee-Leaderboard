@@ -207,6 +207,51 @@ def analyze_images(images):
         result['loadingBadgeFrames'].extend(loading_badges)
     return result
 
+def time_refinement_window(result, duration):
+    """Only inspect a narrow neighborhood after one independently recognized result."""
+    observations = result['times']
+    if len({row['frame'] for row in observations}) != 1 or len({row['seconds'] for row in observations}) != 1:
+        return None
+    match = re.fullmatch(r'main-(\d+)\.png', observations[0]['frame'])
+    if not match or not 1 <= int(match[1]) <= 90:
+        return None
+    # The 1/2-fps pass represents two-second buckets, centered approximately here.
+    center = (int(match[1]) - .5) * 2
+    start = max(0, center - .75)
+    length = min(1.5, duration - start)
+    return (start, length) if length > 0 else None
+
+def refine_time(video, root, common, result, duration):
+    window = time_refinement_window(result, duration)
+    if not window:
+        return
+    start, length = window
+    try:
+        # Select original decoded frames. Unlike fps, select never duplicates a low-fps source.
+        run(common + ['-ss', str(start), '-i', str(video), '-t', str(length), '-an',
+            '-vf', "select='isnan(prev_selected_t)+gte(t-prev_selected_t,0.125)',scale=1600:-2",
+            '-fps_mode', 'vfr', '-frames:v', '12', str(root/'refine-%04d.png')], timeout=30)
+        observations = []
+        inspected = 0
+        for file in sorted(root.glob('refine-*.png'))[:12]:
+            times, _, _ = recognize(file, file.name)
+            observations.extend(times)
+            inspected += 1
+            if len({row['frame'] for row in observations}) >= 2:
+                break
+        result['frameCount'] += inspected
+        result['timeRefinement'] = {'start': start, 'duration': length, 'inspectedFrames': inspected}
+        # A coarse frame and one refinement can be the SAME source frame. Require two
+        # distinct selections in this pass before counting any confirming observations.
+        if len({row['frame'] for row in observations}) >= 2:
+            result['times'].extend(observations)
+        elif any(row['seconds'] != result['times'][0]['seconds'] for row in observations):
+            # A disagreement must remain visible and keep the record in manual review.
+            result['times'].extend(observations)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        # Optional refinement must not erase the original OCR report on a decoder timeout.
+        result['timeRefinement'] = {'error': 'unavailable'}
+
 def analyze_video(video):
     meta = json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','format=duration','-of','json',str(video)]))
     duration = float(meta['format']['duration'])
@@ -220,6 +265,7 @@ def analyze_video(video):
         run(common + ['-sseof','-2','-i',str(video),'-an','-vf','fps=10,scale=1600:-2','-frames:v','20',str(root/'end-%04d.png')], timeout=30)
         images = [(file.name, file) for file in sorted(root.glob('*.png'))]
         result = analyze_images(images)
+        refine_time(video, root, common, result, duration)
         result['duration'] = duration
         return result
 

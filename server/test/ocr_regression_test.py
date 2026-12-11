@@ -96,4 +96,80 @@ class OCRRegression(unittest.TestCase):
             with patch.object(ocr,'run',return_value=low_confidence):
                 self.assertIsNone(ocr.numeric_time(image,label))
 
+
+class TimeRefinementRegression(unittest.TestCase):
+    def result(self, observations=None):
+        return {'times': observations if observations is not None else [
+            {'frame':'main-0021.png','seconds':37553,'text':'10:25:53','confidence':94.9}
+        ], 'clearBadgeFrames':[], 'loadingBadgeFrames':[], 'frameCount':58}
+
+    def test_refinement_is_bounded_and_only_runs_for_one_consistent_coarse_frame(self):
+        self.assertEqual(ocr.time_refinement_window(self.result(),76),(40.25,1.5))
+        for observations in [[],[
+            {'frame':'main-0021.png','seconds':37553},{'frame':'main-0022.png','seconds':37553}
+        ],[
+            {'frame':'main-0021.png','seconds':37553},{'frame':'main-0021.png','seconds':37554}
+        ],[{'frame':'end-0001.png','seconds':37553}],[{'frame':'main-9999.png','seconds':37553}]]:
+            self.assertIsNone(ocr.time_refinement_window(self.result(observations),76))
+        window=ocr.time_refinement_window(self.result([{'frame':'main-0001.png','seconds':1}]),.8)
+        self.assertGreaterEqual(window[0],0);self.assertLessEqual(sum(window),.8)
+
+    def fake_frames(self, root, count):
+        for index in range(1,count+1): (Path(root)/f'refine-{index:04}.png').touch()
+
+    def test_two_distinct_refinement_frames_confirm_without_the_submitted_time(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.fake_frames(root,12);result=self.result()
+            def recognize(file, frame):
+                return ([{'frame':frame,'seconds':37553,'text':'10:25:53','confidence':96}],[],[])
+            with patch.object(ocr,'run') as decode, patch.object(ocr,'recognize',side_effect=recognize) as read:
+                ocr.refine_time(Path(root)/'clip.mp4',Path(root),['ffmpeg'],result,76)
+            self.assertEqual(len(result['times']),3);self.assertEqual(read.call_count,2)
+            self.assertEqual(result['frameCount'],60)
+            args=decode.call_args.args[0]
+            self.assertIn('vfr',args);self.assertNotIn('37553',args)
+            self.assertIn("select='isnan(prev_selected_t)+gte(t-prev_selected_t,0.125)',scale=1600:-2",args)
+
+    def test_one_confirming_refinement_cannot_count_the_original_frame_twice(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.fake_frames(root,1);result=self.result()
+            with patch.object(ocr,'run'), patch.object(ocr,'recognize',return_value=([
+                {'frame':'refine-0001.png','seconds':37553,'text':'10:25:53'}
+            ],[],[])):
+                ocr.refine_time(Path(root)/'clip.mp4',Path(root),['ffmpeg'],result,76)
+            self.assertEqual(len(result['times']),1)
+
+    def test_conflicting_refinement_is_retained_for_manual_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.fake_frames(root,1);result=self.result()
+            with patch.object(ocr,'run'), patch.object(ocr,'recognize',return_value=([
+                {'frame':'refine-0001.png','seconds':37554,'text':'10:25:54'}
+            ],[],[])):
+                ocr.refine_time(Path(root)/'clip.mp4',Path(root),['ffmpeg'],result,76)
+            self.assertEqual({row['seconds'] for row in result['times']},{37553,37554})
+
+    def test_decoder_failure_preserves_the_original_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            result=self.result();before=list(result['times'])
+            with patch.object(ocr,'run',side_effect=ocr.subprocess.TimeoutExpired('ffmpeg',30)):
+                ocr.refine_time(Path(root)/'clip.mp4',Path(root),['ffmpeg'],result,76)
+            self.assertEqual(result['times'],before)
+            self.assertEqual(result['timeRefinement'],{'error':'unavailable'})
+
+    @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg required for original-frame selection regression')
+    def test_low_fps_video_never_manufactures_multiple_confirmations(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root);video=root/'slow.mp4'
+            ocr.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-loop','1','-framerate','1',
+                '-i',str(FIXTURES/'game-title.png'),'-t','2','-vf','scale=320:180',
+                '-c:v','libx264','-pix_fmt','yuv420p',str(video)],timeout=30)
+            result=self.result([{'frame':'main-0001.png','seconds':37553,'text':'10:25:53'}])
+            def recognize(file,frame):
+                return ([{'frame':frame,'seconds':37553,'text':'10:25:53'}],[],[])
+            common=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f','mov']
+            with patch.object(ocr,'recognize',side_effect=recognize):
+                ocr.refine_time(video,root,common,result,2)
+            self.assertEqual(len(list(root.glob('refine-*.png'))),1)
+            self.assertEqual(len(result['times']),1)
+
 if __name__=='__main__': unittest.main()
