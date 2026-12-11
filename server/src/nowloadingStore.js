@@ -18,13 +18,24 @@ function createStore(directory) {
     id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL DEFAULT 'queued',
     payload TEXT NOT NULL, channel_id TEXT NOT NULL, kind TEXT NOT NULL,
     token_hash TEXT NOT NULL, report TEXT, note TEXT,
-    created_at TEXT NOT NULL, reviewed_at TEXT, published_at TEXT, revision INTEGER NOT NULL DEFAULT 0
+    created_at TEXT NOT NULL, reviewed_at TEXT, published_at TEXT, revision INTEGER NOT NULL DEFAULT 0,
+    first_published_at TEXT
   );
   CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL,
     action TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS publication (id INTEGER PRIMARY KEY CHECK(id=1),
     revision INTEGER NOT NULL DEFAULT 0, published INTEGER NOT NULL DEFAULT 0, error TEXT);
   INSERT OR IGNORE INTO publication(id,revision) VALUES(1,1);`);
+  if (!db.prepare('PRAGMA table_info(entries)').all().some(column=>column.name==='first_published_at')) {
+    db.transaction(()=>{
+      db.exec('ALTER TABLE entries ADD COLUMN first_published_at TEXT');
+      // Older versions reset published_at on edits. Use the earliest approval history
+      // as a conservative backfill so a recent link edit cannot make an old record NEW.
+      db.exec(`UPDATE entries SET first_published_at=COALESCE(
+        (SELECT MIN(created_at) FROM audit WHERE entry_id=entries.id AND action IN ('approve','auto_approve')),
+        published_at) WHERE published_at IS NOT NULL OR status='approved'`);
+    })();
+  }
   // Interrupted OCR jobs may be retried; an approved/rejected entry is never requeued.
   db.prepare("UPDATE entries SET status='queued' WHERE status='processing'").run();
   function decode(row) {
@@ -100,10 +111,13 @@ function createStore(directory) {
     },
     approved() { return db.prepare("SELECT * FROM entries WHERE status='approved' ORDER BY id").all().map(decode); },
     publication() { return db.prepare('SELECT * FROM publication WHERE id=1').get(); },
-    published(revision) {
+    published: db.transaction((revision, firstListings = []) => {
+      const now=new Date().toISOString();
       db.prepare('UPDATE publication SET published=?,error=NULL WHERE id=1').run(revision);
-      db.prepare("UPDATE entries SET published_at=? WHERE status IN ('approved','rejected') AND published_at IS NULL AND revision<=?").run(new Date().toISOString(), revision);
-    },
+      db.prepare("UPDATE entries SET published_at=? WHERE status IN ('approved','rejected') AND published_at IS NULL AND revision<=?").run(now, revision);
+      const first=db.prepare('UPDATE entries SET first_published_at=? WHERE id=? AND first_published_at IS NULL');
+      for (const {id,listedAt} of firstListings) first.run(listedAt,id);
+    }),
     publishError(error) { db.prepare('UPDATE publication SET error=? WHERE id=1').run(String(error).slice(0, 300)); },
     close() { db.close(); },
   };

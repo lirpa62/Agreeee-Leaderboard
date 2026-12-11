@@ -4,7 +4,7 @@ const { promisify } = require('node:util');
 const execFile = promisify(require('node:child_process').execFile);
 const { publicRecords, profileUrl } = require('./nowloadingRules');
 
-function createPublisher(store, repoDir, { push = true, profileLookup } = {}) {
+function createPublisher(store, repoDir, { push = true, profileLookup, now = () => new Date().toISOString() } = {}) {
   let running = null;
   const profiles=new Map();
   const git = async (...args) => (await execFile('git', args, {cwd:repoDir,timeout:30000,maxBuffer:1024*1024,env:{...process.env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_TERMINAL_PROMPT:'0'}})).stdout.trim();
@@ -13,11 +13,12 @@ function createPublisher(store, repoDir, { push = true, profileLookup } = {}) {
     const manifestPath=path.join(repoDir,'records.json');
     if (state.revision === state.published) {
       let valid=false;
-      try {const manifest=JSON.parse(await fs.readFile(manifestPath,'utf8'));valid=manifest.version===1 && manifest.revision===state.revision;}catch{}
+      try {const manifest=JSON.parse(await fs.readFile(manifestPath,'utf8'));valid=manifest.version===1 && manifest.recordSchema===2 && manifest.revision===state.revision;}catch{}
       // A migration commit whose first push failed must also be retried.
       if(valid && (!push || await git('rev-list','--count','origin/main..HEAD')==='0'))return;
     }
-    const snapshot = publicRecords(store.approved());
+    const firstPublicationAt=now();
+    const snapshot = publicRecords(store.approved()).map(record=>({...record,listedAt:record.listedAt || firstPublicationAt}));
     if(profileLookup)for(const record of snapshot) {
       if(record.channelImageUrl)continue;
       const saved=profiles.get(record.channelId);
@@ -31,7 +32,7 @@ function createPublisher(store, repoDir, { push = true, profileLookup } = {}) {
     const output = path.join(repoDir, 'data.js');
     await fs.writeFile(output + '.tmp', `// Generated from reviewed NowLoading submissions.\nglobalThis.NOWLOADING_RECORDS = ${JSON.stringify(snapshot,null,2)};\n`, {mode:0o644});
     await fs.rename(output + '.tmp', output);
-    await fs.writeFile(manifestPath+'.tmp',JSON.stringify({version:1,revision:state.revision,recordIds:snapshot.map(record=>record.id)},null,2)+'\n',{mode:0o644});
+    await fs.writeFile(manifestPath+'.tmp',JSON.stringify({version:1,recordSchema:2,revision:state.revision,recordIds:snapshot.map(record=>record.id)},null,2)+'\n',{mode:0o644});
     await fs.rename(manifestPath+'.tmp',manifestPath);
     const dirty = await git('status','--porcelain','--','data.js','records.json');
     if (dirty) {
@@ -45,7 +46,7 @@ function createPublisher(store, repoDir, { push = true, profileLookup } = {}) {
       catch (error) { await git('rebase','--abort').catch(()=>{}); throw error; }
       await git('push','origin','HEAD:main');
     }
-    store.published(state.revision);
+    store.published(state.revision,snapshot.map(({id,listedAt})=>({id,listedAt})));
   }
   return {
     flush() {
