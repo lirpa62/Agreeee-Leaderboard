@@ -9,7 +9,7 @@ const { createLegacyIndex }=require('./nowloadingLegacy');
 
 function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, enabled = false,
   store = createStore(directory), publisher = createPublisher(store,repoDir,{profileLookup:id=>chzzk.getChannelById(id,{fresh:true})}), verifier = verify,
-  deploymentProbe=createDeploymentProbe(), legacyIndex=createLegacyIndex() }) {
+  deploymentProbe=createDeploymentProbe(), legacyIndex=createLegacyIndex(), notifySubmission=require('./notify').notifyNowloadingSubmission }) {
   const publicRouter = express.Router(), adminRouter = express.Router();
   let busy=false, stopped=false;
   const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
@@ -32,7 +32,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
       const report=await verifier(row.payload,chzzk);
       if (store.get(row.id)?.status !== 'processing') return;
       store.change(row.id,report.approved ? 'approved' : 'review',report,
-        report.approved ? `시간·${row.kind==='shortcut'?'Loading':'본편 클리어'} 배지·채널·팔로워 자동 검증을 통과했습니다.` : (report.reasons || []).join(' '),
+        report.approved ? `시간·${row.kind==='shortcut'?'로딩 클리어':'본편 클리어'} 배지·채널·팔로워 자동 검증을 통과했습니다.` : (report.reasons || []).join(' '),
         report.approved ? 'auto_approve' : 'manual_review');
     } catch {
       if (store.get(row.id)?.status === 'processing') store.change(row.id,'review',null,'자동 판독을 완료하지 못해 관리자 확인이 필요합니다.','manual_review');
@@ -59,6 +59,8 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     if (hasClip && store.list('queued').length >= 20) return res.status(429).set('Retry-After','120').json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
     const created=store.create(checked.value);
     if (created.duplicate) return res.status(409).json({ok:false,errors:['이 채널의 같은 리그 기록을 이미 검토 중입니다.'],id:created.duplicate});
+    // 접수 성공 1건당 한 번만 알립니다. 알림 장애는 기록 접수를 막지 않습니다.
+    try {Promise.resolve(notifySubmission(checked.value,{id:created.id,status:hasClip?'queued':'review'})).catch(()=>{});}catch{}
     if (!hasClip) {
       const report={manualOnly:true,automatic:false,...decide(checked.value,{manualOnly:true})};
       store.change(created.id,'review',report,report.reasons.join(' '),'manual_review');

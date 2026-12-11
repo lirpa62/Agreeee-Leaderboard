@@ -10,6 +10,7 @@ function createLegacyIndex({readData=()=>dataFile.readData(),now=Date.now}={}) {
       if(!row || typeof row!=='object')continue;
       const id=extractChannelId(row.channelUrl);if(!id)continue;
       const record={category:key,label,name:String(row.name || ''),gameTime:String(row.gameTime || ''),tosTime:row.tosTime?String(row.tosTime):null};
+      const color=data.STREAMER_COLORS?.[row.name];if(/^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(color))record.color=color.length===4?'#'+color.slice(1).split('').map(c=>c+c).join(''):color;
       for(const field of ['channelUrl','clipUrl','vodUrl']) {
         try {const url=new URL(row[field]);if(url.protocol==='https:'&&!url.username&&!url.password)record[field]=url.href;}catch{}
       }

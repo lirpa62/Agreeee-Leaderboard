@@ -54,7 +54,7 @@ function decide(payload, report) {
   const badgeFrames=payload.kind === 'shortcut' ? report.loadingBadgeFrames : report.clearBadgeFrames;
   const needsBadgeClip=new Set((badgeFrames || []).map(x=>x.frame)).size < 2;
   if (needsBadgeClip) reasons.push(payload.kind === 'shortcut'
-    ? '클립에서 Loading 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 배지가 보이는 클립을 추가해 주세요.'
+    ? '클립에서 로딩 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 배지가 보이는 클립을 추가해 주세요.'
     : '클립에서 본편 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 클리어 배지가 보이는 클립을 추가해 주세요.');
   if (payload.isRetry) reasons.push('숏컷 이후 노풍선 재도전 여부는 관리자 확인이 필요합니다.');
   if (payload.hasTrueEndingBadge) reasons.push('추가 엔딩 배지는 관리자 확인이 필요합니다.');

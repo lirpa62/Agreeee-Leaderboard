@@ -76,7 +76,7 @@ test('Git publisher deploys approval, retries failed push, and deploys revocatio
 
 test('isolated API queues OCR, approves only confirmed evidence, and requires admin origin for revocation',async t=>{
   const dir=temporary(t),store=createStore(dir);let accepted=true,pushes=0;
-  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>accepted?{ok:true}:{ok:false,reason:'captcha'}},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{pushes++;}},deploymentProbe:async()=>({version:1,revision:2,recordIds:[1]}),verifier:async()=>({...report(),approved:true,automatic:true})});
+  const service=createNowloading({notifySubmission:()=>{},directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>accepted?{ok:true}:{ok:false,reason:'captcha'}},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{pushes++;}},deploymentProbe:async()=>({version:1,revision:2,recordIds:[1]}),verifier:async()=>({...report(),approved:true,automatic:true})});
   const app=express();app.use(express.json());app.use('/api/nowloading',service.publicRouter);
   app.use('/api/admin/nowloading',(req,res,next)=>req.get('x-test-admin')==='yes'?next():res.sendStatus(401),service.adminRouter);
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
@@ -101,7 +101,7 @@ test('isolated API queues OCR, approves only confirmed evidence, and requires ad
 
 test('VOD-only submissions enter manual review immediately without calling OCR',async t=>{
   const dir=temporary(t),store=createStore(dir);let calls=0;
-  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>({ok:true})},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{}},verifier:async()=>{calls++;throw new Error('OCR must not run');}});
+  const service=createNowloading({notifySubmission:()=>{},directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>({ok:true})},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{}},verifier:async()=>{calls++;throw new Error('OCR must not run');}});
   const app=express();app.use(express.json());app.use('/api/nowloading',service.publicRouter);
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));service.close();});
@@ -119,7 +119,7 @@ test('VOD-only submissions enter manual review immediately without calling OCR',
 
 test('only the submitter with fresh captcha can add a missing badge clip and requeue OCR',async t=>{
   const dir=temporary(t),store=createStore(dir);let validCaptcha=true,calls=0;
-  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>({ok:validCaptcha,reason:'captcha'})},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{}},verifier:async p=>{
+  const service=createNowloading({notifySubmission:()=>{},directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>({ok:validCaptcha,reason:'captcha'})},chzzk:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{}},verifier:async p=>{
     calls++;const r=report({clearBadgeFrames:p.badgeClipUrl?[{frame:'a'},{frame:'b'}]:[]});const result=decide(p,r);return {...r,...result,automatic:result.approved};
   }});
   const app=express();app.use(express.json());app.use('/api/nowloading',service.publicRouter);
@@ -180,4 +180,19 @@ test('manifest migration keeps approved records, enriches public profiles and re
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo,'records.json'),'utf8')),{version:1,revision:2,recordIds:[id]});
   assert.ok(fs.readFileSync(path.join(repo,'data.js'),'utf8').includes('public-profile.png'));
   assert.equal(git('rev-list','--count','origin/main..HEAD'),'0');
+});
+
+
+test('only new accepted records notify Discord; notification errors never fail submission',async t=>{
+  const dir=temporary(t),store=createStore(dir),notifications=[];let captchaOk=false;
+  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:true,captcha:{verify:async()=>({ok:captchaOk,reason:'captcha'})},chzzk:{},publisher:{flush:async()=>{}},verifier:async()=>({approved:false}),notifySubmission:(entry,meta)=>{notifications.push({entry,meta});throw new Error('offline');}});
+  const app=express();app.use(express.json());app.use(service.publicRouter);const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));service.close();});
+  const post=data=>fetch(`http://127.0.0.1:${server.address().port}/submissions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  assert.equal((await post(body())).status,403);assert.equal(notifications.length,0);captchaOk=true;
+  assert.equal((await post(body({clipUrl:'',vodUrl:'https://chzzk.naver.com/video/12345'}))).status,202);
+  assert.equal(notifications.length,1);assert.equal(notifications[0].meta.status,'review');assert.equal(notifications[0].entry.gameTime,payload().gameTime);
+  assert.equal((await post(body())).status,409);assert.equal(notifications.length,1);
+  assert.equal((await post(body({channelUrl:'https://chzzk.naver.com/'+ 'b'.repeat(32)}))).status,202);
+  assert.equal(notifications.length,2);assert.equal(notifications[1].meta.status,'queued');
 });

@@ -74,6 +74,20 @@ function safe(value, fallback = "—") {
 }
 
 /** 새 제출 알림 */
+function notifyNowloadingSubmission(sub, {id,status}={}) {
+  const fields=[
+    {name:'스트리머',value:safe(sub.streamerName),inline:true},
+    {name:'리그',value:sub.kind==='shortcut'?'풍선컵':'명예의 전당',inline:true},
+    {name:'로딩에 쓴 시간',value:safe(sub.gameTime),inline:true},
+    {name:'클리어 날짜',value:safe(sub.clearDate),inline:true},
+    {name:'처리 상태',value:status==='review'?'관리자 수동 승인 대기':'클립 자동 판독 대기',inline:true},
+    {name:'채널',value:safe(sub.channelUrl)},
+  ];
+  for(const [key,label] of [['clipUrl','클립'],['badgeClipUrl','배지 추가 클립'],['vodUrl','다시보기']])if(sub[key])fields.push({name:label,value:safe(sub[key])});
+  let url;try{url=new URL('/admin/nowloading.html',ADMIN_URL).href;}catch{}
+  send({allowed_mentions:{parse:[]},embeds:[{title:`NowLoading 기록 등록 요청 #${id}`,color:COLORS.info,...(url?{url}:{}),fields,timestamp:new Date().toISOString()}]});
+}
+
 function notifyNewSubmission(sub, verify = {}) {
   if (!isEnabled()) return;
 
@@ -282,6 +296,7 @@ function notifyPublished(result, items) {
 module.exports = {
   isEnabled,
   notifyNewSubmission,
+  notifyNowloadingSubmission,
   notifyReviewed,
   notifyPublished,
   recordRejection,
