@@ -98,27 +98,31 @@ def numeric_time(image,label):
             crop=region.crop((left,top,right,bottom))
             scale=max(1,min(3,round(30/crop.height))) if crop.height<24 else 1
             votes=[]
-            for threshold in (150,175,200):
-                processed=crop.point(lambda value:0 if value>threshold else 255)
-                if scale>1: processed=processed.resize((processed.width*scale,processed.height*scale),Image.Resampling.NEAREST)
-                processed=ImageOps.expand(processed,border=12,fill=255)
-                file=Path(temporary)/'digits.png';processed.save(file)
-                data=run(['tesseract',str(file),'stdout','-l','eng','--psm','7','-c','tessedit_char_whitelist=0123456789:','tsv'])
-                words=[row for row in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
-                text=''.join(row['text'] for row in words)
-                confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
-                match=re.fullmatch(r'(\d{1,3}):(\d{2}):(\d{2})',text)
-                if not match or confidence<70: continue
-                hours,minutes,seconds=map(int,match.groups())
-                if minutes>=60 or seconds>=60 or not hours*3600+minutes*60+seconds: continue
-                votes.append({'seconds':hours*3600+minutes*60+seconds,'text':f'{hours}:{minutes:02}:{seconds:02}','confidence':round(confidence,1)})
-            counts=Counter(row['seconds'] for row in votes)
-            if not counts: continue
-            winner,count=counts.most_common(1)[0]
-            if count>=2:
-                best=max((row for row in votes if row['seconds']==winner),key=lambda row:row['confidence'])
-                if best['confidence']<75: continue
-                observations.append({**best,'source':'preprocessed','passes':count})
+            # Higher thresholds can erase thin white strokes in compressed video.
+            # Retry only failed crops, without lowering confidence or frame requirements.
+            for thresholds in ((150,175,200),(115,125)):
+                for threshold in thresholds:
+                    processed=crop.point(lambda value:0 if value>threshold else 255)
+                    if scale>1: processed=processed.resize((processed.width*scale,processed.height*scale),Image.Resampling.NEAREST)
+                    processed=ImageOps.expand(processed,border=12,fill=255)
+                    file=Path(temporary)/'digits.png';processed.save(file)
+                    data=run(['tesseract',str(file),'stdout','-l','eng','--psm','7','-c','tessedit_char_whitelist=0123456789:','tsv'])
+                    words=[row for row in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
+                    text=''.join(row['text'] for row in words)
+                    confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
+                    match=re.fullmatch(r'(\d{1,3}):(\d{2}):(\d{2})',text)
+                    if not match or confidence<70: continue
+                    hours,minutes,seconds=map(int,match.groups())
+                    if minutes>=60 or seconds>=60 or not hours*3600+minutes*60+seconds: continue
+                    votes.append({'seconds':hours*3600+minutes*60+seconds,'text':f'{hours}:{minutes:02}:{seconds:02}','confidence':round(confidence,1)})
+                counts=Counter(row['seconds'] for row in votes)
+                if not counts: continue
+                winner,count=counts.most_common(1)[0]
+                if count>=2:
+                    best=max((row for row in votes if row['seconds']==winner),key=lambda row:row['confidence'])
+                    if best['confidence']<75: continue
+                    observations.append({**best,'source':'preprocessed','passes':count})
+                    break
     if len(set(row['seconds'] for row in observations))!=1: return None
     return max(observations,key=lambda row:row['confidence'])
 

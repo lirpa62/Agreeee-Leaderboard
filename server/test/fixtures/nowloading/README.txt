@@ -2,6 +2,7 @@ Game UI regression crops only; no broadcaster portraits or chat.
 
 TDLHqXZXCY (public CHZZK clip): title, 5:48:34 result line, two clean badges.
 edFg3CEJpz (public CHZZK clip): 2:32:15 result line.
+ZpyfE207yH (public CHZZK clip): 7:12:28 result line with thin compressed strokes.
 xVesSKVEEg (public CHZZK clip): Loading badge without main-game badge.
 
 The image matcher reference main-clear-clean.png uses a separate clean badge crop

@@ -51,6 +51,41 @@ class OCRRegression(unittest.TestCase):
                     self.assertGreaterEqual(times[0]['passes'],2)
 
     @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real pixel OCR regression')
+    def test_thin_compressed_seven_uses_bounded_threshold_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root,time='time-71228.png')
+            original=ocr.run
+            thresholds=[]
+            def trace(args,**kwargs):
+                if args[0]=='tesseract' and 'digits.png' in args[1]: thresholds.append(args)
+                return original(args,**kwargs)
+            with patch.object(ocr,'run',side_effect=trace):
+                times,_,_=ocr.recognize(image,'thin-strokes')
+            self.assertEqual([row['seconds'] for row in times],[25948])
+            self.assertGreaterEqual(times[0]['confidence'],75)
+            self.assertGreaterEqual(times[0]['passes'],2)
+            self.assertEqual(len(thresholds),5)
+
+    def test_successful_original_thresholds_do_not_run_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root,time='time-54834.png')
+            label={'x':.5,'y':425/900,'width':.19,'height':31/900}
+            output='level\ttext\tconf\n5\t5:48:34\t95\n'
+            with patch.object(ocr,'run',return_value=output) as read:
+                result=ocr.numeric_time(image,label)
+            self.assertEqual(result['seconds'],20914)
+            self.assertEqual(read.call_count,3)
+
+    def test_retry_cannot_accept_one_high_confidence_observation(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root,time='time-54834.png')
+            label={'x':.5,'y':425/900,'width':.19,'height':31/900}
+            good='level\ttext\tconf\n5\t5:48:34\t95\n'
+            weak='level\ttext\tconf\n5\t5:48:34\t60\n'
+            with patch.object(ocr,'run',side_effect=[good,weak,weak,weak,weak]):
+                self.assertIsNone(ocr.numeric_time(image,label))
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real pixel OCR regression')
     def test_numeric_clock_without_result_label_is_not_a_record(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(ocr.recognize(self.frame(root,time='time-54834.png',remove_label=True),'no-label')[0],[])
