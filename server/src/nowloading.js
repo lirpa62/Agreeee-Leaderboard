@@ -14,10 +14,12 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
   let busy=false, stopped=false;
   const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
     kind:row.kind,gameTime:row.payload.gameTime,clearDate:row.payload.clearDate,
-    message:row.note || '',createdAt:row.created_at,publishedAt:row.published_at,
+    message:row.status==='review'&&row.report?.error&&!row.report?.errorCode&&!row.report?.adminEdited
+      ? '영상 자동 판독을 완료하지 못해 관리자 확인이 필요합니다. 같은 클립으로 다시 자동 판독할 수 있습니다.'
+      : row.note || '',createdAt:row.created_at,publishedAt:row.published_at,
     automatic:row.report?.automatic === true,
     evidenceType:row.payload.clipUrl || row.payload.badgeClipUrl ? 'clip' : 'vod',
-    needsBadgeClip:row.status==='review' && row.report?.needsBadgeClip===true});
+    needsBadgeClip:row.status==='review' && !row.report?.error && row.report?.needsBadgeClip===true});
   async function flush() {
     if (!enabled) return;
     try { await publisher.flush(); }

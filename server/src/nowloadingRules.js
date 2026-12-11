@@ -48,6 +48,12 @@ function decide(payload, report) {
   if (report.channelId !== payload.channelId) reasons.push('증빙 채널을 확인하지 못했거나 제출 채널과 다릅니다.');
   if (!Number.isFinite(report.followers) || report.followers < 3000) reasons.push('현재 팔로워 3,000명 이상 조건을 확인하지 못했습니다.');
   if (report.nameMatch !== true) reasons.push('입력한 이름과 실제 채널명이 일치하는지 관리자 확인이 필요합니다.');
+  if (report.error) {
+    reasons.push(report.errorCode==='OCR_TIMEOUT'
+      ? '자동 판독 제한 시간을 초과해 관리자 확인을 기다립니다. 같은 클립으로 다시 자동 판독할 수 있습니다.'
+      : '영상 자동 판독을 완료하지 못해 관리자 확인을 기다립니다. 같은 클립으로 다시 자동 판독할 수 있습니다.');
+    return {approved:false,needsBadgeClip:false,reasons};
+  }
   const values = [...new Set((report.times || []).map(x => x.seconds))];
   const matched = (report.times || []).filter(x => x.seconds === payload.seconds);
   if (values.length !== 1 || new Set(matched.map(x=>x.frame)).size < 2) reasons.push('결과 화면의 로딩 시간을 여러 프레임에서 일치하게 확인하지 못했습니다.');
@@ -58,7 +64,6 @@ function decide(payload, report) {
     : '클립에서 본편 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 클리어 배지가 보이는 클립을 추가해 주세요.');
   if (payload.isRetry) reasons.push('숏컷 이후 노풍선 재도전 여부는 관리자 확인이 필요합니다.');
   if (payload.hasTrueEndingBadge) reasons.push('추가 엔딩 배지는 관리자 확인이 필요합니다.');
-  if (report.error) reasons.push('영상 판독을 완료하지 못했습니다.');
   return { approved: reasons.length === 0, needsBadgeClip, reasons };
 }
 function publicRecords(entries) {

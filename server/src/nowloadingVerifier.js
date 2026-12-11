@@ -36,9 +36,26 @@ async function download(url, target) {
   try { for await(const chunk of response.body) {size+=chunk.length;if(size>150*1024*1024) throw new Error('자동 판독 영상 크기 한도를 초과했습니다.'); await output.write(chunk);} }
   finally {await output.close();}
 }
-async function inspectFile(file) {
-  const {stdout} = await execFile('nice',['-n','10','python3',path.join(__dirname,'nowloading_ocr.py'),file], {timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1',TMPDIR:path.dirname(file)}});
-  return JSON.parse(stdout);
+class InspectionError extends Error {
+  constructor(code, details={}) {
+    super(code==='OCR_TIMEOUT'?'영상 자동 판독 제한 시간을 초과했습니다.':'영상 분석 도구 실행을 완료하지 못했습니다.');
+    this.code=code;this.details=details;
+  }
+}
+function workerOutput(stdout) {try{return JSON.parse(stdout);}catch{return null;}}
+async function inspectFile(file,{execute=execFile,kind='record'}={}) {
+  let stdout;
+  try {
+    ({stdout}=await execute('nice',['-n','10','python3',path.join(__dirname,'nowloading_ocr.py'),'--kind',kind==='shortcut'?'shortcut':'record',file], {timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1',TMPDIR:path.dirname(file)}}));
+  }catch(error){
+    const output=workerOutput(error.stdout),workerError=/^[A-Za-z][A-Za-z0-9_]{0,60}$/.test(output?.error || '')?output.error:null;
+    const timeout=error.code==='ETIMEDOUT'||(error.killed===true&&error.signal==='SIGTERM')||workerError==='TimeoutExpired';
+    throw new InspectionError(timeout?'OCR_TIMEOUT':'OCR_PROCESS_FAILED',{workerError,signal:error.signal || null});
+  }
+  const result=workerOutput(stdout);
+  if(result?.error)throw new InspectionError(result.error==='TimeoutExpired'?'OCR_TIMEOUT':'OCR_PROCESS_FAILED');
+  if(!result||!Array.isArray(result.times)||!Array.isArray(result.clearBadgeFrames)||!Array.isArray(result.loadingBadgeFrames))throw new InspectionError('OCR_INVALID_OUTPUT');
+  return result;
 }
 async function verify(payload, chzzk) {
   const report = {times:[],clearBadgeFrames:[],loadingBadgeFrames:[],channelId:null,followers:null};
@@ -57,14 +74,17 @@ async function verify(payload, chzzk) {
       report.channelId = source.channelId;
       const file = path.join(temporary,`${index}.mp4`);
       await download(source.url,file);
-      const result = await inspectFile(file);
+      const result = await inspectFile(file,{kind:payload.kind});
       if (result.error) throw new Error('영상 OCR을 완료하지 못했습니다.');
       report.times.push(...result.times.map(x=>({...x,frame:`${id}:${x.frame}`})));
       report.clearBadgeFrames.push(...result.clearBadgeFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
       report.loadingBadgeFrames.push(...(result.loadingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
       await fs.unlink(file);
     }
-  } catch(error) { report.error = error.message; }
+  } catch(error) {
+    report.error=error.message;
+    if(error instanceof InspectionError){report.errorCode=error.code;report.errorDetails=error.details;}
+  }
   finally {await fs.rm(temporary,{recursive:true,force:true});}
   const decision = decide(payload,report);
   return {...report,...decision,automatic:decision.approved};

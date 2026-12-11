@@ -172,4 +172,75 @@ class TimeRefinementRegression(unittest.TestCase):
             self.assertEqual(len(list(root.glob('refine-*.png'))),1)
             self.assertEqual(len(result['times']),1)
 
+
+class BadgeWorkBudgetRegression(unittest.TestCase):
+    def test_shortcut_stops_repeated_badge_matching_after_two_frames_but_reads_every_time(self):
+        calls=[]
+        def recognize(image,frame,*,inspect_badges=True):
+            calls.append(inspect_badges)
+            seconds=3547 if frame=='third' else 3546
+            return ([{'frame':frame,'seconds':seconds}],[],[{'frame':frame}] if inspect_badges else [])
+        with patch.object(ocr,'recognize',side_effect=recognize):
+            result=ocr.analyze_images([(name,Path(name)) for name in ['first','second','third']],kind='shortcut')
+        self.assertEqual(calls,[True,True,False])
+        self.assertEqual(len(result['loadingBadgeFrames']),2)
+        self.assertEqual([row['seconds'] for row in result['times']],[3546,3546,3547])
+
+    def test_hall_keeps_checking_until_main_badge_has_two_independent_frames(self):
+        calls=[]
+        def recognize(image,frame,*,inspect_badges=True):
+            calls.append(inspect_badges)
+            clear=[{'frame':frame}] if inspect_badges and frame in ['third','fourth'] else []
+            return ([{'frame':frame,'seconds':3546}],clear,[{'frame':frame}] if inspect_badges else [])
+        with patch.object(ocr,'recognize',side_effect=recognize):
+            result=ocr.analyze_images([(name,Path(name)) for name in ['first','second','third','fourth','fifth']],kind='record')
+        self.assertEqual(calls,[True,True,True,True,False])
+        self.assertEqual(len(result['clearBadgeFrames']),2);self.assertEqual(len(result['times']),5)
+
+    def test_duplicate_badge_observations_do_not_end_image_checks(self):
+        calls=[]
+        def recognize(image,frame,*,inspect_badges=True):
+            calls.append(inspect_badges);return ([],[],[{'frame':'same-source-frame'}])
+        with patch.object(ocr,'recognize',side_effect=recognize):
+            ocr.analyze_images([(str(i),Path(str(i))) for i in range(3)],kind='shortcut')
+        self.assertEqual(calls,[True,True,True])
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real time OCR regression')
+    def test_skipping_proven_badges_keeps_real_result_time_recognition(self):
+        helper=OCRRegression()
+        with tempfile.TemporaryDirectory() as root:
+            image=helper.frame(root,time='time-54834.png')
+            with patch.object(ocr,'match_badges',side_effect=AssertionError('badge already proven')):
+                times,clear,loading=ocr.recognize(image,'later-result',inspect_badges=False)
+            self.assertEqual([row['seconds'] for row in times],[20914]);self.assertEqual((clear,loading),([],[]))
+
+    def test_proven_badges_do_not_trigger_menu_text_or_fullscreen_ocr(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=Image.new('RGB',(1600,900),'white')
+            ImageDraw.Draw(image).rectangle((120,35,1480,72),fill='#000080')
+            with Image.open(FIXTURES/'game-title.png') as title: image.paste(title,(120,36))
+            file=Path(root)/'menu.png';image.save(file)
+            title={'text':'FINAL TALES QUEST ver1.0.0','confidence':90,'x':.08}
+            reads=[]
+            def lines(*args,**kwargs):
+                reads.append(kwargs.get('title',False));return [title] if kwargs.get('title') else []
+            with patch.object(ocr,'lines',side_effect=lines), patch.object(ocr,'match_badges',side_effect=AssertionError('already proven')):
+                self.assertEqual(ocr.recognize(file,'menu',inspect_badges=False),([],[],[]))
+            self.assertTrue(reads);self.assertTrue(all(reads))
+
+    def test_result_clock_without_sparse_label_retries_fullscreen_even_when_badges_are_proven(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=OCRRegression().frame(root)
+            title={'text':'FINAL TALES QUEST ver1.0.0','confidence':90,'x':.08}
+            clock={'text':'5:48:34','confidence':90,'x':.5,'y':.6,'width':.2,'height':.04}
+            label={'text':'Loading에 쓴 시간','confidence':90,'x':.5,'y':.5,'width':.2,'height':.04}
+            full_reads=[]
+            def lines(*args,**kwargs):
+                if kwargs.get('title'): return [title]
+                if len(args)==1: full_reads.append(True);return [label,clock]
+                return [clock] if args[1]==(.35,.12,.95,.98) else []
+            with patch.object(ocr,'lines',side_effect=lines), patch.object(ocr,'numeric_time',return_value={'seconds':20914,'text':'5:48:34','confidence':95,'passes':3}):
+                times,_,_=ocr.recognize(image,'time',inspect_badges=False)
+            self.assertEqual([row['seconds'] for row in times],[20914]);self.assertEqual(len(full_reads),1)
+
 if __name__=='__main__': unittest.main()

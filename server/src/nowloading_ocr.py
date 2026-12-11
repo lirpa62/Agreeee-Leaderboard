@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded offline OCR worker. Reads local files only; never opens submitted URLs."""
 import csv
+import argparse
 from collections import Counter
 from difflib import SequenceMatcher
 import io
@@ -121,7 +122,7 @@ def numeric_time(image,label):
     if len(set(row['seconds'] for row in observations))!=1: return None
     return max(observations,key=lambda row:row['confidence'])
 
-def recognize(image, frame):
+def recognize(image, frame, *, inspect_badges=True):
     with Image.open(image) as source:
         preview=source.convert('RGB').resize((160,source.height))
         band=[]
@@ -152,7 +153,7 @@ def recognize(image, frame):
     times, badges, loading_badges = [], [], []
     if not anchor:
         return times, badges, loading_badges
-    visual=match_badges(image)
+    visual=match_badges(image) if inspect_badges else {'loading':False,'mainClear':False}
     if visual['loading']:
         loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence']})
     if visual['mainClear']:
@@ -164,15 +165,16 @@ def recognize(image, frame):
             return sum(all(c>215 for c in p) if bright else all(c<45 for c in p) for p in pixels)/(48*48)
     time_box=(.35,.12,.95,.98)
     badge_box=(.5,.1,.99,.46)
-    time_rows=lines(image,time_box) if fraction(time_box,False)>.35 else []
+    time_screen=fraction(time_box,False)>.35
+    time_rows=lines(image,time_box) if time_screen else []
     rows=list(time_rows)
-    if not visual['mainClear'] and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
+    if not visual['mainClear'] and (inspect_badges or time_screen) and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
     has_label=any('쓴시간' in normalized(r['text']) for r in rows)
     has_time=any(re.fullmatch(r'\s*\d{1,3}\s*[:：]\s*\d{2}\s*[:：]\s*\d{2}\s*',r['text']) and r['confidence']>=75 for r in rows)
     has_badge_title=any('finaltalesques' in normalized(r['text']) for r in rows)
     has_clear=any('클리어' in normalized(r['text']) for r in rows)
     # Retry only promising frames with the full layout when sparse crops lose words.
-    if (has_label and not has_time) or (has_badge_title and not has_clear):
+    if (has_label and not has_time) or (time_screen and has_time and not has_label) or (inspect_badges and has_badge_title and not has_clear):
         rows.extend(lines(image))
     # Sparse OCR may split the English title and Korean word into adjacent blocks.
     for prefix in list(rows):
@@ -183,7 +185,7 @@ def recognize(image, frame):
     labels = [r for r in rows if '쓴시간' in normalized(r['text']) or ('loading' in normalized(r['text']) and '시간' in r['text'])]
     for row in rows:
         value = normalized(row['text'])
-        if 'finaltalesquest클리어' in value and row['confidence'] >= 70 and row['x'] > .4 and row['y'] < .45:
+        if inspect_badges and 'finaltalesquest클리어' in value and row['confidence'] >= 70 and row['x'] > .4 and row['y'] < .45:
             badges.append({'frame': frame, 'text': row['text'], 'confidence': round(row['confidence'], 1)})
     seen_labels=set()
     for label in labels:
@@ -198,10 +200,13 @@ def recognize(image, frame):
     times=[max(times,key=lambda row:row['confidence'])] if len(values)==1 else []
     return times, badges, loading_badges
 
-def analyze_images(images):
+def analyze_images(images, kind='record'):
     result = {'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': [], 'frameCount': len(images)}
     for frame, image in images:
-        times, badges, loading_badges = recognize(image, frame)
+        required=result['loadingBadgeFrames' if kind=='shortcut' else 'clearBadgeFrames']
+        # Keep reading time in every sampled frame, even after the league's badge is proven.
+        inspect_badges=len({row['frame'] for row in required}) < 2
+        times, badges, loading_badges = recognize(image, frame, inspect_badges=inspect_badges)
         result['times'].extend(times)
         result['clearBadgeFrames'].extend(badges)
         result['loadingBadgeFrames'].extend(loading_badges)
@@ -252,7 +257,7 @@ def refine_time(video, root, common, result, duration):
         # Optional refinement must not erase the original OCR report on a decoder timeout.
         result['timeRefinement'] = {'error': 'unavailable'}
 
-def analyze_video(video):
+def analyze_video(video, kind='record'):
     meta = json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','format=duration','-of','json',str(video)]))
     duration = float(meta['format']['duration'])
     if not 0 < duration <= 180:
@@ -264,17 +269,23 @@ def analyze_video(video):
         # Inspect the final seconds densely: badge tooltips can appear just before a clip ends.
         run(common + ['-sseof','-2','-i',str(video),'-an','-vf','fps=10,scale=1600:-2','-frames:v','20',str(root/'end-%04d.png')], timeout=30)
         images = [(file.name, file) for file in sorted(root.glob('*.png'))]
-        result = analyze_images(images)
+        result = analyze_images(images, kind)
         refine_time(video, root, common, result, duration)
         result['duration'] = duration
         return result
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1] == '--images':
-            value = analyze_images([(str(i), Path(file)) for i,file in enumerate(sys.argv[2:])])
+        parser=argparse.ArgumentParser()
+        parser.add_argument('--kind',choices=('record','shortcut'),default='record')
+        parser.add_argument('--images',action='store_true')
+        parser.add_argument('files',nargs='+')
+        args=parser.parse_args()
+        if args.images:
+            value = analyze_images([(str(i), Path(file)) for i,file in enumerate(args.files)],args.kind)
         else:
-            value = analyze_video(Path(sys.argv[1]))
+            if len(args.files)!=1: raise ValueError('One local video is required')
+            value = analyze_video(Path(args.files[0]),args.kind)
         print(json.dumps(value, ensure_ascii=False))
     except Exception as error:
         print(json.dumps({'error': type(error).__name__, 'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': []}))
