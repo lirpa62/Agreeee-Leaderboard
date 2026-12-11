@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 from difflib import SequenceMatcher
 import io
+import hashlib
 import json
 import os
 import re
@@ -67,6 +68,19 @@ def game_title(rows):
             return True
     return False
 
+def read_digits(image, file):
+    """Read a numeric crop without receiving the submitted time."""
+    image.save(file)
+    data=run(['tesseract',str(file),'stdout','-l','eng','--psm','7','-c','tessedit_char_whitelist=0123456789:','tsv'])
+    words=[row for row in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
+    text=''.join(row['text'] for row in words)
+    confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
+    match=re.fullmatch(r'(\d{1,3}):(\d{2}):(\d{2})',text)
+    if not match or confidence<70: return None
+    hours,minutes,seconds=map(int,match.groups())
+    if minutes>=60 or seconds>=60 or not hours*3600+minutes*60+seconds: return None
+    return {'seconds':hours*3600+minutes*60+seconds,'text':f'{hours}:{minutes:02}:{seconds:02}','confidence':round(confidence,1)}
+
 def numeric_time(image,label):
     """Read independently of the submitted time; require agreement between threshold passes."""
     with Image.open(image) as source:
@@ -99,30 +113,32 @@ def numeric_time(image,label):
             scale=max(1,min(3,round(30/crop.height))) if crop.height<24 else 1
             votes=[]
             # Higher thresholds can erase thin white strokes in compressed video.
-            # Retry only failed crops, without lowering confidence or frame requirements.
+            # Retry incomplete consensus, without lowering confidence or frame requirements.
             for thresholds in ((150,175,200),(115,125)):
                 for threshold in thresholds:
                     processed=crop.point(lambda value:0 if value>threshold else 255)
                     if scale>1: processed=processed.resize((processed.width*scale,processed.height*scale),Image.Resampling.NEAREST)
                     processed=ImageOps.expand(processed,border=12,fill=255)
-                    file=Path(temporary)/'digits.png';processed.save(file)
-                    data=run(['tesseract',str(file),'stdout','-l','eng','--psm','7','-c','tessedit_char_whitelist=0123456789:','tsv'])
-                    words=[row for row in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
-                    text=''.join(row['text'] for row in words)
-                    confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
-                    match=re.fullmatch(r'(\d{1,3}):(\d{2}):(\d{2})',text)
-                    if not match or confidence<70: continue
-                    hours,minutes,seconds=map(int,match.groups())
-                    if minutes>=60 or seconds>=60 or not hours*3600+minutes*60+seconds: continue
-                    votes.append({'seconds':hours*3600+minutes*60+seconds,'text':f'{hours}:{minutes:02}:{seconds:02}','confidence':round(confidence,1)})
+                    vote=read_digits(processed,Path(temporary)/'digits.png')
+                    if vote: votes.append(vote)
                 counts=Counter(row['seconds'] for row in votes)
                 if not counts: continue
                 winner,count=counts.most_common(1)[0]
-                if count>=2:
-                    best=max((row for row in votes if row['seconds']==winner),key=lambda row:row['confidence'])
-                    if best['confidence']<75: continue
+                best=max((row for row in votes if row['seconds']==winner),key=lambda row:row['confidence'])
+                if best['confidence']<75: continue
+                if count>=2 and (count>=3 or best['confidence']>=85):
                     observations.append({**best,'source':'preprocessed','passes':count})
                     break
+                # Two lower-confidence binary reads can share a compression-induced 3/5 error.
+                # Use the remaining thresholds first, then require the original shades
+                # to agree before accepting a lower-confidence two-vote result.
+                if thresholds==(115,125) and count==2:
+                    original=ImageOps.invert(crop)
+                    if scale>1: original=original.resize((original.width*scale,original.height*scale),Image.Resampling.NEAREST)
+                    original=ImageOps.expand(original,border=12,fill=255)
+                    check=read_digits(original,Path(temporary)/'original.png')
+                    if check and check['seconds']==winner:
+                        observations.append({**best,'source':'preprocessed','passes':count,'originalConfirmed':True})
     if len(set(row['seconds'] for row in observations))!=1: return None
     return max(observations,key=lambda row:row['confidence'])
 
@@ -230,6 +246,15 @@ def time_refinement_window(result, duration):
     length = min(1.5, duration - start)
     return (start, length) if length > 0 else None
 
+def frame_signature(file):
+    """Identical decoded pixels cannot provide a second independent observation."""
+    try:
+        with Image.open(file) as image:
+            pixels=image.convert('RGB')
+            return hashlib.sha256(str(pixels.size).encode()+pixels.tobytes()).digest()
+    except (OSError, ValueError):
+        return None
+
 def refine_time(video, root, common, result, duration):
     window = time_refinement_window(result, duration)
     if not window:
@@ -242,17 +267,31 @@ def refine_time(video, root, common, result, duration):
             '-fps_mode', 'vfr', '-frames:v', '12', str(root/'refine-%04d.png')], timeout=30)
         observations = []
         inspected = 0
+        coarse_signature=frame_signature(root/result['times'][0]['frame'])
+        seen={coarse_signature} if coarse_signature else set()
+        confirmed=False
         for file in sorted(root.glob('refine-*.png'))[:12]:
             times, _, _ = recognize(file, file.name)
-            observations.extend(times)
             inspected += 1
-            if len({row['frame'] for row in observations}) >= 2:
-                break
+            signature=frame_signature(file) if times else None
+            conflict=any(row['seconds'] != result['times'][0]['seconds'] for row in times)
+            if coarse_signature and signature:
+                if signature not in seen:
+                    observations.extend(times)
+                    seen.add(signature)
+                    confirmed=True
+                elif conflict:
+                    # Even an inconsistent read of identical pixels must keep review.
+                    observations.extend(times)
+                if confirmed or conflict: break
+            else:
+                observations.extend(times)
+                if len({row['frame'] for row in observations}) >= 2: break
         result['frameCount'] += inspected
         result['timeRefinement'] = {'start': start, 'duration': length, 'inspectedFrames': inspected}
-        # A coarse frame and one refinement can be the SAME source frame. Require two
-        # distinct selections in this pass before counting any confirming observations.
-        if len({row['frame'] for row in observations}) >= 2:
+        # A different filename alone is insufficient: compare decoded pixels with the
+        # coarse frame. If unavailable, retain the two-original-refinement-frame rule.
+        if confirmed or (not coarse_signature and len({row['frame'] for row in observations}) >= 2):
             result['times'].extend(observations)
         elif any(row['seconds'] != result['times'][0]['seconds'] for row in observations):
             # A disagreement must remain visible and keep the record in manual review.

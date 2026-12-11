@@ -85,6 +85,30 @@ class OCRRegression(unittest.TestCase):
             with patch.object(ocr,'run',side_effect=[good,weak,weak,weak,weak]):
                 self.assertIsNone(ocr.numeric_time(image,label))
 
+    def test_two_lower_confidence_binary_votes_need_original_shade_agreement(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root,time='time-54834.png')
+            label={'x':.5,'y':425/900,'width':.19,'height':31/900}
+            binary='level\ttext\tconf\n5\t5:48:54\t79\n'
+            weak='level\ttext\tconf\n5\t5:48:54\t60\n'
+            other='level\ttext\tconf\n5\t5:48:34\t90\n'
+            for original in [binary,weak,other]:
+                with self.subTest(original=original):
+                    with patch.object(ocr,'run',side_effect=[binary,weak,weak,binary,weak,original]):
+                        result=ocr.numeric_time(image,label)
+                    if original==binary:
+                        self.assertEqual(result['seconds'],20934)
+                        self.assertTrue(result['originalConfirmed'])
+                    else:
+                        self.assertIsNone(result)
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real pixel OCR regression')
+    def test_scrolling_three_five_ambiguity_is_excluded(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root,time='time-32432-scrolled.png')
+            label={'x':788/1600,'y':410/900,'width':303/1600,'height':56/900}
+            self.assertIsNone(ocr.numeric_time(image,label))
+
     @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real pixel OCR regression')
     def test_numeric_clock_without_result_label_is_not_a_record(self):
         with tempfile.TemporaryDirectory() as root:
@@ -181,6 +205,32 @@ class TimeRefinementRegression(unittest.TestCase):
                 {'frame':'refine-0001.png','seconds':37554,'text':'10:25:54'}
             ],[],[])):
                 ocr.refine_time(Path(root)/'clip.mp4',Path(root),['ffmpeg'],result,76)
+            self.assertEqual({row['seconds'] for row in result['times']},{37553,37554})
+
+    def test_coarse_and_refinement_must_have_different_decoded_pixels(self):
+        for colors,expected in [(['red','red'],1),(['blue'],2),(['red','blue'],2)]:
+            with self.subTest(colors=colors), tempfile.TemporaryDirectory() as root:
+                root=Path(root)
+                Image.new('RGB',(16,16),'red').save(root/'main-0021.png')
+                for index,color in enumerate(colors,1):
+                    Image.new('RGB',(16,16),color).save(root/f'refine-{index:04}.png')
+                result=self.result()
+                def recognize(file,frame):
+                    return ([{'frame':frame,'seconds':37553,'text':'10:25:53','confidence':95}],[],[])
+                with patch.object(ocr,'run'), patch.object(ocr,'recognize',side_effect=recognize):
+                    ocr.refine_time(root/'clip.mp4',root,['ffmpeg'],result,76)
+                self.assertEqual(len(result['times']),expected)
+
+    def test_different_refinement_pixels_with_conflicting_time_still_require_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root)
+            Image.new('RGB',(16,16),'red').save(root/'main-0021.png')
+            Image.new('RGB',(16,16),'blue').save(root/'refine-0001.png')
+            result=self.result()
+            with patch.object(ocr,'run'), patch.object(ocr,'recognize',return_value=([
+                {'frame':'refine-0001.png','seconds':37554,'text':'10:25:54'}
+            ],[],[])):
+                ocr.refine_time(root/'clip.mp4',root,['ffmpeg'],result,76)
             self.assertEqual({row['seconds'] for row in result['times']},{37553,37554})
 
     def test_decoder_failure_preserves_the_original_report(self):
