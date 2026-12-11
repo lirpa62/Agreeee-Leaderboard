@@ -3,6 +3,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+// Publication timestamps do not invalidate an open editor; record edits and review actions do.
+function editVersion(row) {
+  return crypto.createHash('sha256').update(JSON.stringify([
+    row.payload,row.status,row.report,row.note,row.reviewed_at,
+  ])).digest('hex');
+}
+
 function createStore(directory) {
   fs.mkdirSync(directory, { recursive: true });
   const db = new Database(path.join(directory, 'nowloading.db'));
@@ -43,6 +50,25 @@ function createStore(directory) {
   });
   return {
     get, list, change,
+    edit: db.transaction((id, payload, expectedVersion, note) => {
+      const before=get(id);
+      if (!before) return {error:'missing'};
+      if (before.status==='processing') return {error:'processing'};
+      if (editVersion(before)!==expectedVersion) return {error:'conflict'};
+      if (JSON.stringify(before.payload)===JSON.stringify(payload)) return {row:before,unchanged:true};
+      const now=new Date().toISOString();
+      // Queued work becomes manual review so an old OCR result can never approve edited evidence.
+      const status=before.status==='queued'?'review':before.status;
+      if (before.status==='approved') db.prepare('UPDATE publication SET revision=revision+1 WHERE id=1').run();
+      const revision=db.prepare('SELECT revision FROM publication WHERE id=1').get().revision;
+      const report={...before.report,automatic:false,adminEdited:true,needsBadgeClip:false};
+      const message=note || '관리자가 기록과 증빙을 수정했습니다.';
+      db.prepare('UPDATE entries SET payload=?,kind=?,status=?,report=?,note=?,reviewed_at=?,published_at=NULL,revision=? WHERE id=?')
+        .run(JSON.stringify(payload),payload.kind,status,JSON.stringify(report),message,now,revision,id);
+      db.prepare('INSERT INTO audit(entry_id,action,note,created_at) VALUES(?,?,?,?)')
+        .run(id,'edit',JSON.stringify({note:message,before:before.payload,after:payload}),now);
+      return {row:get(id),unchanged:false};
+    }),
     owns(id, token) {
       const row=get(id);
       if (!row || typeof token!=='string' || token.length>128) return false;
@@ -82,4 +108,4 @@ function createStore(directory) {
     close() { db.close(); },
   };
 }
-module.exports = { createStore };
+module.exports = { createStore, editVersion };

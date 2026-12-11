@@ -1,7 +1,62 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>NowLoading 기록 관리</title><link rel="stylesheet" href="admin.css"><link rel="stylesheet" href="nowloading.css"></head>
-<body><main class="xp-window main-window"><div class="xp-titlebar"><span class="xp-titlebar-text">NowLoading 기록 관리</span></div><div class="xp-window-body">
-<div class="toolbar"><a class="xp-button" href="index.html">전작 기록 검토</a><a class="xp-button" href="security.html">패스키 관리</a><button id="refresh" class="xp-button">새로고침</button><button id="publish" class="xp-button">변경 즉시 발행</button></div>
-<p>자동 판독 결과와 증빙을 확인해 수동 승인·반려·등재 취소를 처리합니다. 등재 취소도 자동으로 Git에 발행됩니다.</p>
-<p id="state" role="status"></p><section id="entries"></section>
-</div></main><script src="nowloading.js" defer></script></body></html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow"><title>NowLoading 기록 관리</title>
+  <link rel="icon" href="favicon.png"><link rel="stylesheet" href="admin.css"><link rel="stylesheet" href="nowloading.css">
+</head>
+<body>
+<main class="xp-window main-window">
+  <div class="xp-titlebar"><span aria-hidden="true">📋</span><span class="xp-titlebar-text">NowLoading 기록 관리</span><a class="xp-button" href="index.html">동의게임 관리</a></div>
+  <div class="xp-window-body">
+    <div class="toolbar nl-navigation">
+      <div class="tabs" id="views" aria-label="관리 화면">
+        <button type="button" class="tab active" data-view="review" aria-pressed="true">기록 검토</button>
+        <button type="button" class="tab" data-view="links" aria-pressed="false">🔗 링크 관리</button>
+      </div>
+      <div class="nl-buttons"><a class="xp-button" href="security.html">패스키 관리</a><button type="button" id="refresh" class="xp-button">새로고침</button></div>
+    </div>
+    <div class="nl-publication"><span id="publication">반영 상태 확인 중…</span><button type="button" id="publish" class="xp-button primary">변경 즉시 반영</button></div>
+    <div class="toolbar nl-filters">
+      <div class="tabs" id="states" aria-label="접수 상태">
+        <button type="button" class="tab active" data-status="pending" aria-pressed="true">대기 <span class="badge" id="count-pending">0</span></button>
+        <button type="button" class="tab" data-status="approved" aria-pressed="false">승인 <span class="badge" id="count-approved">0</span></button>
+        <button type="button" class="tab" data-status="rejected" aria-pressed="false">반려·취소 <span class="badge" id="count-rejected">0</span></button>
+        <button type="button" class="tab" data-status="all" aria-pressed="false">전체 <span class="badge" id="count-all">0</span></button>
+      </div>
+      <label class="nl-filter">리그<select id="league" class="xp-input"><option value="">모든 리그</option><option value="record">명예의 전당</option><option value="shortcut">풍선컵</option></select></label>
+      <label class="nl-filter nl-search">검색<input type="search" id="search" class="xp-input" placeholder="스트리머 이름 또는 접수 번호"></label>
+      <label class="nl-filter" id="linkFilterLabel" hidden>증빙 링크<select id="linkFilter" class="xp-input"><option value="all">전체</option><option value="missingClip">클립 없음</option><option value="missingVod">다시보기 없음</option><option value="complete">클립·다시보기 있음</option></select></label>
+    </div>
+    <p id="viewHint" class="nl-hint">증빙을 확인한 뒤 승인하세요. 기록 수정에서 시간·날짜·배지·노풍선 재도전 여부와 링크를 바꿀 수 있습니다.</p>
+    <p id="state" role="status" aria-live="polite"></p>
+    <section id="entries" aria-label="접수 기록"></section>
+    <p id="empty" class="empty" hidden>조건에 맞는 기록이 없습니다.</p>
+  </div>
+</main>
+<dialog id="editDialog" class="xp-window nl-dialog" aria-labelledby="editTitle">
+  <div class="xp-titlebar"><span class="xp-titlebar-text" id="editTitle">기록 수정</span><button type="button" class="xp-btn close" id="editClose" aria-label="닫기">✕</button></div>
+  <form id="editForm" class="xp-window-body">
+    <p id="editIdentity" class="nl-edit-identity"></p>
+    <p id="editHint" class="nl-hint"></p>
+    <fieldset><legend>기록 정보</legend><div class="nl-edit-grid">
+      <label class="nl-field">리그<select id="editKind" class="xp-input"><option value="record">명예의 전당</option><option value="shortcut">풍선컵</option></select></label>
+      <div class="nl-field"><span>로딩에 쓴 시간</span><div class="nl-time"><label><input id="editHours" type="number" min="0" max="999" required class="xp-input">시간</label><label><input id="editMinutes" type="number" min="0" max="59" required class="xp-input">분</label><label><input id="editSeconds" type="number" min="0" max="59" required class="xp-input">초</label></div></div>
+      <label class="nl-field">클리어 날짜<input id="editDate" type="date" required class="xp-input"></label>
+      <label class="nl-field">스트리머 색상 코드<input id="editColor" type="text" required pattern="#[a-fA-F0-9]{3}([a-fA-F0-9]{3})?" placeholder="#000080" class="xp-input"></label>
+    </div></fieldset>
+    <fieldset><legend>배지와 플레이 방식</legend>
+      <label class="nl-check"><input type="checkbox" id="editClear">본편 클리어 배지 획득</label>
+      <label class="nl-check"><input type="checkbox" id="editEnding">진엔딩 배지 획득 (선택)</label>
+      <label class="nl-check"><input type="checkbox" id="editRetry">숏컷 사용 후 노풍선으로 재도전한 기록</label>
+      <p id="editBadgeHint" class="nl-hint"></p>
+    </fieldset>
+    <fieldset><legend>증빙 링크</legend><div id="editLinks" class="nl-link-fields"></div></fieldset>
+    <label class="nl-field">수정 사유 (선택)<textarea id="editNote" class="xp-input" maxlength="500" rows="2" placeholder="확인한 증빙과 변경 사유"></textarea></label>
+    <div id="editDiscard" class="nl-discard" hidden><p>수정 중인 내용을 버리고 닫을까요?</p><button type="button" id="editKeep" class="xp-button">계속 수정</button> <button type="button" id="editDiscardConfirm" class="xp-button danger">저장하지 않고 닫기</button></div>
+    <p id="editError" class="nl-error" role="alert"></p>
+    <div class="nl-dialog-actions"><button type="button" id="editCancel" class="xp-button">취소</button><button type="submit" id="editSave" class="xp-button primary">수정 내용 저장</button></div>
+  </form>
+</dialog>
+<script src="dialog.js" defer></script><script src="nowloading.js" defer></script>
+</body></html>

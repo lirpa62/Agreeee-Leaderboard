@@ -1,5 +1,5 @@
 const express = require('express');
-const { createStore } = require('./nowloadingStore');
+const { createStore, editVersion } = require('./nowloadingStore');
 const { createPublisher } = require('./nowloadingPublish');
 const { validate, clipId, decide } = require('./nowloadingRules');
 const { verify } = require('./nowloadingVerifier');
@@ -100,14 +100,35 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     next();
   });
   adminRouter.get('/entries',(_req,res)=>res.json({ok:true,rows:store.list().map(row=>({
-    ...safe(row),payload:row.payload,report:row.report,
+    ...safe(row),payload:row.payload,report:row.report,version:editVersion(row),
   })),publication:store.publication()}));
+  adminRouter.post('/entries/:id/edit',(req,res)=>{
+    const id=Number(req.params.id);
+    const row=Number.isSafeInteger(id) && id>0 ? store.get(id) : null;
+    if (!row) return res.status(404).json({ok:false,error:'기록을 찾을 수 없습니다.'});
+    if (req.body?.confirmed!==true) return res.status(400).json({ok:false,error:'수정 내용을 확인해 주세요.'});
+    // Channel identity is immutable. Only supported record fields can be changed.
+    const fields=['kind','gameTime','clearDate','color','clipUrl','badgeClipUrl','vodUrl','hasClearBadge','hasTrueEndingBadge','isRetry'];
+    const patch=Object.fromEntries(fields.filter(key=>Object.hasOwn(req.body?.changes || {},key)).map(key=>[key,req.body.changes[key]]));
+    const p=row.payload;
+    const originalTime={hours:Math.floor(p.seconds/3600),minutes:Math.floor(p.seconds%3600/60),seconds:p.seconds%60};
+    const candidate={...p,gameTime:originalTime,...patch};
+    candidate.isShortcut=candidate.kind==='shortcut';
+    const checked=validate(candidate);
+    if (!checked.ok) return res.status(400).json({ok:false,error:checked.errors.join(' '),errors:checked.errors});
+    const result=store.edit(id,checked.value,req.body.version,String(req.body.note || '').trim().slice(0,500));
+    if (result.error) return res.status(409).json({ok:false,error:result.error==='processing'
+      ? '자동 판독 중에는 수정할 수 없습니다. 판독이 끝난 뒤 새로고침해 주세요.'
+      : '다른 작업으로 기록이 변경되었습니다. 새로고침한 뒤 다시 수정해 주세요.'});
+    res.json({ok:true,entry:{...safe(result.row),payload:result.row.payload,report:result.row.report,version:editVersion(result.row)},publication:store.publication(),unchanged:result.unchanged});
+  });
   adminRouter.post('/entries/:id/:action',async(req,res)=>{
     const id=Number(req.params.id);
     const row=Number.isSafeInteger(id) && id>0 ? store.get(id) : null;
     if (!row) return res.status(404).json({ok:false,error:'기록을 찾을 수 없습니다.'});
     const action=req.params.action;
     if (!['approve','reject','revoke','retry'].includes(action)) return res.sendStatus(404);
+    if (req.body?.version && req.body.version!==editVersion(row)) return res.status(409).json({ok:false,error:'기록이 변경되었습니다. 새로고침한 뒤 다시 처리해 주세요.'});
     if (req.body?.confirmed !== true) return res.status(400).json({ok:false,error:'증빙 확인을 완료해 주세요.'});
     if (action === 'approve' && row.status !== 'review') return res.status(409).json({ok:false,error:'관리자 검토 대기 기록만 승인할 수 있습니다.'});
     if (action === 'revoke' && row.status !== 'approved') return res.status(409).json({ok:false,error:'등재된 기록만 취소할 수 있습니다.'});
