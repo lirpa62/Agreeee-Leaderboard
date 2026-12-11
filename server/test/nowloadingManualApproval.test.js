@@ -14,7 +14,7 @@ function payload(){
 }
 async function setup(t,{enabled=false,verifier=async()=>({approved:false}),finish=()=>{},getWork=()=>null}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nowloading-manual-approval-')),store=createStore(dir);
-  const service=createNowloading({directory:dir,repoDir:dir,store,enabled,verifier,chzzk:{},captcha:{},notifySubmission:()=>{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{
+  const service=createNowloading({notifyStatus:()=>{},directory:dir,repoDir:dir,store,enabled,verifier,chzzk:{},captcha:{},notifySubmission:()=>{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{
     const revision=store.publication().revision;store.published(revision,store.approved().map(row=>({id:row.id,listedAt:new Date().toISOString()})));
   }}});
   const app=express();app.use(express.json());app.use('/admin',(req,res,next)=>req.get('x-test-admin')==='yes'?next():res.sendStatus(401),service.adminRouter);

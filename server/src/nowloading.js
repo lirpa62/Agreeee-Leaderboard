@@ -9,9 +9,13 @@ const { createLegacyIndex }=require('./nowloadingLegacy');
 
 function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, enabled = false,
   store = createStore(directory), publisher = createPublisher(store,repoDir,{profileLookup:id=>chzzk.getChannelById(id,{fresh:true})}), verifier = verify,
-  deploymentProbe=createDeploymentProbe(), legacyIndex=createLegacyIndex(), notifySubmission=require('./notify').notifyNowloadingSubmission }) {
+  deploymentProbe=createDeploymentProbe(), legacyIndex=createLegacyIndex(), notifySubmission=require('./notify').notifyNowloadingSubmission,
+  notifyStatus=require('./notify').notifyNowloadingResult }) {
   const publicRouter = express.Router(), adminRouter = express.Router();
   let busy=false, stopped=false;
+  function notifyOutcome(row) {
+    try{Promise.resolve(notifyStatus(row.payload,{id:row.id,status:row.status,message:row.note || ''})).catch(()=>{});}catch{}
+  }
   const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
     kind:row.kind,gameTime:row.payload.gameTime,clearDate:row.payload.clearDate,
     message:row.status==='review'&&row.report?.error&&!row.report?.errorCode&&!row.report?.adminEdited
@@ -34,11 +38,15 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
       const report=await verifier(row.payload,chzzk);
       // A manual decision takes precedence over a later OCR result.
       if (store.get(row.id)?.status !== 'processing') return;
-      store.change(row.id,report.approved ? 'approved' : 'review',report,
+      const updated=store.change(row.id,report.approved ? 'approved' : 'review',report,
         report.approved ? `시간·${row.kind==='shortcut'?'로딩 클리어':'본편 클리어'} 배지·채널·팔로워 자동 검증을 통과했습니다.` : (report.reasons || []).join(' '),
         report.approved ? 'auto_approve' : 'manual_review');
+      notifyOutcome(updated);
     } catch {
-      if (store.get(row.id)?.status === 'processing') store.change(row.id,'review',null,'자동 판독을 완료하지 못해 관리자 확인이 필요합니다.','manual_review');
+      if (store.get(row.id)?.status === 'processing') {
+        const updated=store.change(row.id,'review',null,'자동 판독을 완료하지 못해 관리자 확인이 필요합니다.','manual_review');
+        notifyOutcome(updated);
+      }
     } finally {busy=false;}
   }
   publicRouter.get('/config',(_req,res)=>res.json({ok:true,enabled,automatic:enabled,siteKey:process.env.TURNSTILE_SITE_KEY || '',followerMinimum:3000}));
@@ -123,6 +131,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     if (result.error) return res.status(409).json({ok:false,error:result.error==='processing'
       ? '자동 판독 중에는 수정할 수 없습니다. 판독이 끝난 뒤 새로고침해 주세요.'
       : '다른 작업으로 기록이 변경되었습니다. 새로고침한 뒤 다시 수정해 주세요.'});
+    if(row.status==='queued'&&result.row.status==='review')notifyOutcome(result.row);
     res.json({ok:true,entry:{...safe(result.row),payload:result.row.payload,report:result.row.report,version:editVersion(result.row)},publication:store.publication(),unchanged:result.unchanged});
   });
   adminRouter.post('/entries/:id/:action',async(req,res)=>{

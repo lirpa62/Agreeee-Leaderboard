@@ -73,19 +73,42 @@ function safe(value, fallback = "—") {
   return s.length ? s.slice(0, 1024) : fallback;
 }
 
-/** 새 제출 알림 */
-function notifyNowloadingSubmission(sub, {id,status}={}) {
+function nowloadingPayload(sub,{id,title,color,state,message}) {
   const fields=[
     {name:'스트리머',value:safe(sub.streamerName),inline:true},
     {name:'리그',value:sub.kind==='shortcut'?'풍선컵':'명예의 전당',inline:true},
     {name:'로딩에 쓴 시간',value:safe(sub.gameTime),inline:true},
     {name:'클리어 날짜',value:safe(sub.clearDate),inline:true},
-    {name:'처리 상태',value:status==='review'?'관리자 수동 승인 대기':'클립 자동 판독 대기',inline:true},
+    {name:'처리 상태',value:state,inline:true},
     {name:'채널',value:safe(sub.channelUrl)},
   ];
+  if(message)fields.push({name:'판독·검토 안내',value:safe(message)});
   for(const [key,label] of [['clipUrl','클립'],['badgeClipUrl','배지 추가 클립'],['vodUrl','다시보기']])if(sub[key])fields.push({name:label,value:safe(sub[key])});
   let url;try{url=new URL('/admin/nowloading.html',ADMIN_URL).href;}catch{}
-  send({allowed_mentions:{parse:[]},embeds:[{title:`NowLoading 기록 등록 요청 #${id}`,color:COLORS.info,...(url?{url}:{}),fields,timestamp:new Date().toISOString()}]});
+  return {allowed_mentions:{parse:[]},embeds:[{title:`${title} #${id}`,color,...(url?{url}:{}),fields,timestamp:new Date().toISOString()}]};
+}
+
+/** VOD-only submissions enter manual review immediately; announce this once at intake. */
+function notifyNowloadingSubmission(sub, {id,status}={}) {
+  const review=status==='review';
+  send(nowloadingPayload(sub,{id,
+    title:review?'🔎 NowLoading 관리자 승인 필요':'NowLoading 기록 등록 요청',
+    color:review?COLORS.warning:COLORS.info,
+    state:review?'관리자 수동 승인 대기':'클립 자동 판독 대기',
+    message:review?'다시보기만 제출되어 관리자 수동 확인을 기다립니다.':null,
+  }));
+}
+
+/** One outcome notification for each committed OCR result/manual-review transition. */
+function notifyNowloadingResult(sub,{id,status,message}={}) {
+  if(!['approved','review'].includes(status))return;
+  const approved=status==='approved';
+  send(nowloadingPayload(sub,{id,
+    title:approved?'✅ NowLoading 자동 승인':'🔎 NowLoading 관리자 승인 필요',
+    color:approved?COLORS.success:COLORS.warning,
+    state:approved?'자동 승인 · 리더보드 반영 대기':'관리자 수동 승인 대기',
+    message:message || (approved?'자동 검증을 통과했습니다. 리더보드 반영을 기다립니다.':'관리자가 증빙을 확인해야 합니다.'),
+  }));
 }
 
 function notifyNewSubmission(sub, verify = {}) {
@@ -297,6 +320,7 @@ module.exports = {
   isEnabled,
   notifyNewSubmission,
   notifyNowloadingSubmission,
+  notifyNowloadingResult,
   notifyReviewed,
   notifyPublished,
   recordRejection,

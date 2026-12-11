@@ -39,7 +39,7 @@ test('old stored execution failures get an accurate public status without rewrit
   const checked=validate({kind:'shortcut',streamerName:'실패 안내 검증',channelUrl:'https://chzzk.naver.com/0123456789abcdef0123456789abcdef',gameTime:{hours:0,minutes:59,seconds:6},clearDate:'2026-01-01',isShortcut:true,isCasual:false,hasClearBadge:false,clipUrl:'https://chzzk.naver.com/clips/bsCqnpt7gI'});assert.equal(checked.ok,true);
   const id=store.create(checked.value).id;
   const legacy={error:'Command failed: nice python3 /home/ubuntu/private.py',needsBadgeClip:true};store.change(id,'review',legacy,'배지 클립을 추가해 주세요.','manual_review');
-  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:false,chzzk:{},captcha:{},publisher:{flush:async()=>{}}});
+  const service=createNowloading({notifyStatus:()=>{},directory:dir,repoDir:dir,store,enabled:false,chzzk:{},captcha:{},publisher:{flush:async()=>{}}});
   const app=express();app.use(service.publicRouter);const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));service.close();fs.rmSync(dir,{recursive:true,force:true});});
   const read=async()=>await(await fetch(`http://127.0.0.1:${server.address().port}/submissions/${id}`)).json();

@@ -75,7 +75,7 @@ test('queued edits stop stale OCR approval and processing entries cannot be edit
 test('admin edit API enforces authentication, origin, version and league/evidence validation',async t=>{
   const {dir,store}=fixture(t);
   // Disabled workers and a stub publisher ensure this suite never reads clips or touches production.
-  const service=createNowloading({directory:dir,repoDir:dir,store,enabled:false,chzzk:{},captcha:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{}}});
+  const service=createNowloading({notifyStatus:()=>{},directory:dir,repoDir:dir,store,enabled:false,chzzk:{},captcha:{},adminOrigin:'http://admin.test',publisher:{flush:async()=>{}}});
   const created=store.create(payload());store.change(created.id,'review',{automatic:false},'검토 대기','manual_review');
   const app=express();app.use(express.json());app.use('/admin',(req,res,next)=>req.get('x-test-admin')==='yes'?next():res.sendStatus(401),service.adminRouter);
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
