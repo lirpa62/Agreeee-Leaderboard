@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Bounded offline OCR worker. Reads local files only; never opens submitted URLs."""
 import csv
+from collections import Counter
+from difflib import SequenceMatcher
 import io
 import json
 import os
@@ -10,6 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 from PIL import Image, ImageOps
+import numpy as np
 from nowloading_badges import match_badges
 
 os.environ['OMP_THREAD_LIMIT'] = '1'
@@ -42,11 +45,81 @@ def lines(image, box=(0,0,1,1), language='kor+eng', title=False):
             'confidence': sum(float(w['conf']) for w in words) / len(words),
             'x': (left + min(int(w['left']) for w in words)) / width,
             'y': (top + min(int(w['top']) for w in words)) / height,
+            'width': (max(int(w['left'])+int(w['width']) for w in words)-min(int(w['left']) for w in words))/width,
+            'height': (max(int(w['top'])+int(w['height']) for w in words)-min(int(w['top']) for w in words))/height,
         })
     return result
 
 def normalized(value):
     return re.sub(r'[^a-z0-9가-힣]', '', value.lower())
+
+def game_title(rows):
+    for row in rows:
+        text=normalized(row['text'])
+        if 'finaltalesquest' in text:
+            return True
+        # A donation can obscure a few title letters; keep the version label and a near-complete title.
+        if row['confidence'] < 65 or 'ver' not in text or row['x'] >= .5:
+            continue
+        prefix=text.split('ver',1)[0]
+        if any(SequenceMatcher(None,'finaltalesquest',prefix[-size:]).ratio() >= .86 for size in range(12,18)):
+            return True
+    return False
+
+def numeric_time(image,label):
+    """Read independently of the submitted time; require agreement between threshold passes."""
+    with Image.open(image) as source:
+        w,h=source.size
+        height=max(1,round(label['height']*h))
+        x=max(0,round(label['x']*w)-8)
+        y=max(0,round(label['y']*h)+height+4)
+        right=min(w,round((label['x']+label['width'])*w)+12)
+        bottom=min(h,round(label['y']*h)+height*4+8)
+        if right<=x or bottom<=y:
+            return None
+        region=source.crop((x,y,right,bottom)).convert('L')
+    # Locate the next white text line before passing a tight crop with a white border to Tesseract.
+    pixels=np.asarray(region)
+    active=np.count_nonzero(pixels>150,axis=1)>=3
+    bands=[];start=None
+    for row,on in enumerate(list(active)+[False]):
+        if on and start is None: start=row
+        if not on and start is not None:
+            if max(6,height*.45)<=row-start<=height*2: bands.append((start,row))
+            start=None
+    observations=[]
+    with tempfile.TemporaryDirectory(prefix='nowloading-time-') as temporary:
+        for top,bottom in bands[:2]:
+            points=np.argwhere(pixels[top:bottom]>150)
+            if not len(points): continue
+            left,right=int(points[:,1].min()),int(points[:,1].max())+1
+            if right-left < (bottom-top)*3: continue
+            crop=region.crop((left,top,right,bottom))
+            scale=max(1,min(3,round(30/crop.height))) if crop.height<24 else 1
+            votes=[]
+            for threshold in (150,175,200):
+                processed=crop.point(lambda value:0 if value>threshold else 255)
+                if scale>1: processed=processed.resize((processed.width*scale,processed.height*scale),Image.Resampling.NEAREST)
+                processed=ImageOps.expand(processed,border=12,fill=255)
+                file=Path(temporary)/'digits.png';processed.save(file)
+                data=run(['tesseract',str(file),'stdout','-l','eng','--psm','7','-c','tessedit_char_whitelist=0123456789:','tsv'])
+                words=[row for row in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
+                text=''.join(row['text'] for row in words)
+                confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
+                match=re.fullmatch(r'(\d{1,3}):(\d{2}):(\d{2})',text)
+                if not match or confidence<70: continue
+                hours,minutes,seconds=map(int,match.groups())
+                if minutes>=60 or seconds>=60 or not hours*3600+minutes*60+seconds: continue
+                votes.append({'seconds':hours*3600+minutes*60+seconds,'text':f'{hours}:{minutes:02}:{seconds:02}','confidence':round(confidence,1)})
+            counts=Counter(row['seconds'] for row in votes)
+            if not counts: continue
+            winner,count=counts.most_common(1)[0]
+            if count>=2:
+                best=max((row for row in votes if row['seconds']==winner),key=lambda row:row['confidence'])
+                if best['confidence']<75: continue
+                observations.append({**best,'source':'preprocessed','passes':count})
+    if len(set(row['seconds'] for row in observations))!=1: return None
+    return max(observations,key=lambda row:row['confidence'])
 
 def recognize(image, frame):
     with Image.open(image) as source:
@@ -58,9 +131,20 @@ def recognize(image, frame):
             elif len(band)>6: break
             elif band: band=[]
         if len(band)<7: return [],[],[]
-        box=(0,max(0,band[0]-2)/source.height,1,min(source.height,band[-1]+3)/source.height)
+        # The top edge is blue before title glyphs and most overlays begin.
+        pixels=np.asarray(preview,dtype=np.int16)[band[0]:band[0]+min(4,len(band))]
+        blue=(pixels[:,:,2]>pixels[:,:,0]+40)&(pixels[:,:,2]>pixels[:,:,1]+30)&(pixels[:,:,2]>80)
+        columns=np.flatnonzero(blue.mean(axis=0)>.5)
+        spans=[]
+        for column in columns:
+            if not spans or column-spans[-1][1]>2: spans.append([int(column),int(column)])
+            else: spans[-1][1]=int(column)
+        if not spans: return [],[],[]
+        start,end=max(spans,key=lambda span:span[1]-span[0])
+        if end-start<80: return [],[],[]
+        box=(max(0,start/160-.003),max(0,band[0]-2)/source.height,min(1,(end+1)/160+.003),min(source.height,band[-1]+3)/source.height)
     header = lines(image,box,'eng',title=True)
-    anchor = any('finaltalesquest' in normalized(r['text']) for r in header)
+    anchor = game_title(header)
     times, badges, loading_badges = [], [], []
     if not anchor:
         return times, badges, loading_badges
@@ -74,16 +158,9 @@ def recognize(image, frame):
             w,h=source.size
             pixels=source.crop(tuple(int(n*s) for n,s in zip(box,(w,h,w,h)))).convert('RGB').resize((48,48)).getdata()
             return sum(all(c>215 for c in p) if bright else all(c<45 for c in p) for p in pixels)/(48*48)
-    time_box=(.35,.48,.95,.98)
+    time_box=(.35,.12,.95,.98)
     badge_box=(.5,.1,.99,.46)
     time_rows=lines(image,time_box) if fraction(time_box,False)>.35 else []
-    time_pattern=r'\s*\d{1,3}\s*[:：]\s*\d{2}\s*[:：]\s*\d{2}\s*'
-    time_labels=[r for r in time_rows if '쓴시간' in normalized(r['text'])]
-    paired_time=any(re.fullmatch(time_pattern,r['text']) and r['confidence']>=75
-        and any(abs(r['x']-label['x'])<.15 and 0<=r['y']-label['y']<=.18 for label in time_labels) for r in time_rows)
-    # Ending credits can scroll the result upward, outside the fast lower crop.
-    if not paired_time and any('loading' in normalized(r['text']) or '쓴시간' in normalized(r['text']) or re.fullmatch(time_pattern,r['text']) for r in time_rows):
-        time_rows.extend(lines(image,(.35,.18,.95,.98)))
     rows=list(time_rows)
     if not visual['mainClear'] and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
     has_label=any('쓴시간' in normalized(r['text']) for r in rows)
@@ -104,14 +181,17 @@ def recognize(image, frame):
         value = normalized(row['text'])
         if 'finaltalesquest클리어' in value and row['confidence'] >= 70 and row['x'] > .4 and row['y'] < .45:
             badges.append({'frame': frame, 'text': row['text'], 'confidence': round(row['confidence'], 1)})
-        match = re.fullmatch(r'\s*(\d{1,3})\s*[:：]\s*(\d{2})\s*[:：]\s*(\d{2})\s*', row['text'])
-        if not match or row['confidence'] < 75:
-            continue
-        h, m, s = map(int, match.groups())
-        if m >= 60 or s >= 60 or not (h * 3600 + m * 60 + s):
-            continue
-        if any(abs(row['x'] - label['x']) < .15 and 0 <= row['y'] - label['y'] <= .18 for label in labels):
-            times.append({'frame': frame, 'seconds': h * 3600 + m * 60 + s, 'text': f'{h}:{m:02}:{s:02}', 'confidence': round(row['confidence'],1)})
+    seen_labels=set()
+    for label in labels:
+        key=(round(label['x'],3),round(label['y'],3),normalized(label['text']))
+        if key in seen_labels: continue
+        seen_labels.add(key)
+        if not .35<=label['x']<=.78: continue
+        candidate=numeric_time(image,label)
+        if candidate: times.append({'frame':frame,**candidate})
+    # Several OCR crops can see the same line. One frame is still only one observation.
+    values={row['seconds'] for row in times}
+    times=[max(times,key=lambda row:row['confidence'])] if len(values)==1 else []
     return times, badges, loading_badges
 
 def analyze_images(images):
