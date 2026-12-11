@@ -22,3 +22,32 @@ test('public legacy API exposes only channel IDs and published records',async t=
  assert.equal((await fetch(base+'/name-cannot-identify-a-channel')).status,400);
  assert.deepEqual((await (await fetch(base+'/ffffffffffffffffffffffffffffffff')).json()).records,[]);
 });
+
+
+test('legacy placements reproduce combined hall, independent retry/cup and full speedrun rankings',()=>{
+ const ids=['a','b','c','d','e'].map(letter=>letter.repeat(32)),url=i=>'https://chzzk.naver.com/'+ids[i];
+ const index=createLegacyIndex({readData:()=>({
+  RECORD_DATA:[{name:'A',channelUrl:url(0),gameTime:'30분',tosTime:'1시간'},{name:'B',channelUrl:url(1),gameTime:'20분',tosTime:'10분'},{name:'C',channelUrl:url(2),gameTime:'20분',tosTime:'10분'}],
+  RETRY_DATA:[{name:'D*',channelUrl:url(3),gameTime:'10분',tosTime:'10분'}],
+  SHORTCUT_DATA:[{name:'A🎈',channelUrl:url(0),gameTime:'2분',tosTime:'2분'},{name:'E🎈',channelUrl:url(4),gameTime:'1분',tosTime:'2분'}],
+  SPEEDRUN_DATA:[{name:'A',channelUrl:url(0),gameTime:'7분'},{name:'A',channelUrl:url(0),gameTime:'5분 0.12초'},{name:'B',channelUrl:url(1),gameTime:'25분'}],
+ })});
+ const hall=index.records(ids[0]).find(row=>row.category==='RECORD_DATA').ranking;
+ assert.equal(hall.rank,4);assert.equal(hall.total,4);assert.equal(hall.metric,'total');assert.equal(hall.current.time,'1시간 30분');assert.equal(hall.previous.name,'C');assert.equal(hall.next,null);
+ const middle=index.records(ids[1]).find(row=>row.category==='RECORD_DATA').ranking;
+ assert.equal(middle.rank,2);assert.equal(middle.previous.name,'D*');assert.equal(middle.next.name,'C');assert.equal(middle.next.rank,3); // 전작은 동점에도 순차 번호를 표시합니다.
+ const retry=index.records(ids[3])[0].ranking;assert.equal(retry.rank,1);assert.equal(retry.total,1);assert.equal(retry.previous,null);assert.equal(retry.next,null);
+ const cup=index.records(ids[0]).find(row=>row.category==='SHORTCUT_DATA').ranking;assert.equal(cup.rank,2);assert.equal(cup.previous.name,'E🎈');assert.equal(cup.current.time,'4분');
+ const attempts=index.records(ids[0]).filter(row=>row.category==='SPEEDRUN_DATA');assert.equal(attempts.length,2);
+ assert.equal(attempts[0].ranking.currentRecord,false);assert.equal(attempts[1].ranking.currentRecord,true);
+ const speed=attempts[0].ranking;assert.equal(speed.total,4);assert.equal(speed.rank,1);assert.equal(speed.metric,'game');assert.equal(speed.current.time,'5분 0.12초');assert.equal(speed.next.name,'D*');
+ const override=index.records(ids[1]).find(row=>row.category==='SPEEDRUN_DATA').ranking;assert.equal(override.rank,4);assert.equal(override.current.time,'25분'); // 명시적 스피드런은 전작 UI와 같이 기본 기록을 덮어씁니다.
+});
+
+test('legacy ranking includes public rows without channel links and handles single records and missing times',()=>{
+ let data={RECORD_DATA:[{name:'No link',gameTime:'1분',tosTime:'2분'},{name:'Target',channelUrl:'https://chzzk.naver.com/'+id,gameTime:'2분',tosTime:'2분'}]};
+ let clock=0;const index=createLegacyIndex({now:()=>clock,readData:()=>data});
+ const ranking=index.records(id)[0].ranking;assert.equal(ranking.rank,2);assert.equal(ranking.total,2);assert.equal(ranking.previous.name,'No link');assert.equal(ranking.previous.channelUrl,undefined);
+ data={RECORD_DATA:[{name:'Target',channelUrl:'https://chzzk.naver.com/'+id,gameTime:'bad time'}]};clock=61000;assert.equal(index.records(id)[0].ranking,undefined);
+ data={RECORD_DATA:[{name:'Only',channelUrl:'https://chzzk.naver.com/'+id,gameTime:'1분'}]};clock=122000;assert.equal(index.records(id)[0].ranking.rank,1);assert.equal(index.records(id)[0].ranking.next,null);
+});
