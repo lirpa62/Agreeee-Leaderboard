@@ -58,7 +58,7 @@ test('publication timestamps survive edits, new faster submissions get their own
   const slower=store.create(payload({gameTime:{hours:3,minutes:0,seconds:0}})).id;
   store.change(slower,'approved',{},'','approve');clock='2026-01-04T01:00:00.000Z';await publisher.flush();
   assert.equal(records()[0].id,faster);assert.equal(records()[0].listedAt,'2026-01-03T01:00:00.000Z');assert.equal(store.get(slower).first_published_at,null);
-  const json=JSON.parse(fs.readFileSync(path.join(target,'records.json'),'utf8'));assert.equal(json.recordSchema,2);
+  const json=JSON.parse(fs.readFileSync(path.join(target,'records.json'),'utf8'));assert.equal(json.recordSchema,3);
   // A subsequent public-data migration must reuse the timestamp too.
   delete json.recordSchema;fs.writeFileSync(path.join(target,'records.json'),JSON.stringify(json));
   await publisher.flush();assert.equal(records()[0].listedAt,'2026-01-03T01:00:00.000Z');

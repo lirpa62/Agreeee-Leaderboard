@@ -35,7 +35,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     if (!row) return;
     busy=true;
     try {
-      const report=await verifier(row.payload,chzzk);
+      const report=row.kind==='speedrun'?{manualOnly:true,automatic:false,...decide(row.payload,{manualOnly:true})}:await verifier(row.payload,chzzk);
       // A manual decision takes precedence over a later OCR result.
       if (store.get(row.id)?.status !== 'processing') return;
       const updated=store.change(row.id,report.approved ? 'approved' : 'review',report,
@@ -60,12 +60,25 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     try{res.set('Cache-Control','public,max-age=60').json({ok:true,records:legacyIndex.records(id.toLowerCase())});}
     catch{res.status(503).json({ok:false,error:'동의게임 기록을 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.'});}
   });
+  publicRouter.get('/speedrun/:channelId',limiter({windowMs:60000,max:60}),(req,res)=>{
+    const id=req.params.channelId.toLowerCase();
+    if(!/^[a-f0-9]{32}$/.test(id))return res.status(400).json({ok:false,error:'채널 ID를 확인해 주세요.'});
+    const row=store.bestSpeedrun(id),p=row?.payload;
+    res.set('Cache-Control','no-store').json({ok:true,best:p?{id:row.id,centiseconds:p.centiseconds,gameTime:p.gameTime,clearDate:p.clearDate,vodUrl:p.vodUrl,vodStart:p.vodStart,vodEnd:p.vodEnd}:null});
+  });
   publicRouter.post('/submissions',limiter({windowMs:600000,max:5}),async(req,res)=>{
     if (!enabled) return res.status(503).json({ok:false,errors:['기록 접수를 준비 중입니다.']});
     const checked=validate(req.body || {});
     if (!checked.ok) return res.status(400).json(checked);
     const result=await captcha.verify(req.body.captchaToken,req.ip);
     if (!result.ok) return res.status(403).json({ok:false,errors:[result.reason]});
+    if(checked.value.kind==='speedrun') {
+      let channel;try{channel=await chzzk.getChannelById(checked.value.channelId,{fresh:true});}catch{}
+      if(!Number.isFinite(channel?.followerCount))return res.status(503).json({ok:false,errors:['현재 팔로워 수를 확인하지 못했습니다. 잠시 후 다시 제출해 주세요.']});
+      if(channel.followerCount<3000)return res.status(400).json({ok:false,errors:['스피드런은 현재 팔로워 3,000명 이상이어야 합니다.']});
+      const previous=store.bestSpeedrun(checked.value.channelId);
+      if(previous&&checked.value.centiseconds>=previous.payload.centiseconds)return res.status(409).json({ok:false,errors:[`이전 스피드런 ${previous.payload.gameTime}보다 짧은 기록만 등록할 수 있습니다.`]});
+    }
     const hasClip=Boolean(checked.value.clipUrl || checked.value.badgeClipUrl);
     if (hasClip && store.list('queued').length >= 20) return res.status(429).set('Retry-After','120').json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
     const created=store.create(checked.value);
@@ -112,17 +125,18 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
   });
   adminRouter.get('/entries',(_req,res)=>res.json({ok:true,rows:store.list().map(row=>({
     ...safe(row),payload:row.payload,report:row.report,version:editVersion(row),
-  })),publication:store.publication()}));
+  })),publication:store.publication(),firsts:store.firsts()}));
   adminRouter.post('/entries/:id/edit',(req,res)=>{
     const id=Number(req.params.id);
     const row=Number.isSafeInteger(id) && id>0 ? store.get(id) : null;
     if (!row) return res.status(404).json({ok:false,error:'기록을 찾을 수 없습니다.'});
     if (req.body?.confirmed!==true) return res.status(400).json({ok:false,error:'수정 내용을 확인해 주세요.'});
     // Channel identity is immutable. Only supported record fields can be changed.
-    const fields=['kind','gameTime','clearDate','color','clipUrl','badgeClipUrl','vodUrl','hasClearBadge','hasTrueEndingBadge','isRetry'];
+    const fields=['kind','gameTime','clearDate','color','clipUrl','badgeClipUrl','vodUrl','vodStart','vodEnd','hasClearBadge','hasTrueEndingBadge','isRetry'];
     const patch=Object.fromEntries(fields.filter(key=>Object.hasOwn(req.body?.changes || {},key)).map(key=>[key,req.body.changes[key]]));
     const p=row.payload;
-    const originalTime={hours:Math.floor(p.seconds/3600),minutes:Math.floor(p.seconds%3600/60),seconds:p.seconds%60};
+    const ticks=p.centiseconds ?? Math.round(p.seconds*100),whole=Math.floor(ticks/100);
+    const originalTime={hours:Math.floor(whole/3600),minutes:Math.floor(whole%3600/60),seconds:whole%60,hundredths:ticks%100};
     const candidate={...p,gameTime:originalTime,...patch};
     candidate.isShortcut=candidate.kind==='shortcut';
     const checked=validate(candidate);
@@ -133,6 +147,15 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
       : '다른 작업으로 기록이 변경되었습니다. 새로고침한 뒤 다시 수정해 주세요.'});
     if(row.status==='queued'&&result.row.status==='review')notifyOutcome(result.row);
     res.json({ok:true,entry:{...safe(result.row),payload:result.row.payload,report:result.row.report,version:editVersion(result.row)},publication:store.publication(),unchanged:result.unchanged});
+  });
+  adminRouter.post('/entries/:id/first/:kind',(req,res)=>{
+    const row=store.get(Number(req.params.id));
+    if(!row)return res.status(404).json({ok:false,error:'기록을 찾을 수 없습니다.'});
+    if(req.body?.confirmed!==true)return res.status(400).json({ok:false,error:'최초 달성 증빙을 확인해 주세요.'});
+    if(req.body.version!==editVersion(row))return res.status(409).json({ok:false,error:'기록이 변경되었습니다. 새로고침해 주세요.'});
+    const result=store.setFirst(req.params.kind,row.id,{remove:req.body.remove===true,expected:req.body.expected ?? null,note:String(req.body.note || '').slice(0,500)});
+    if(result.error)return res.status(409).json({ok:false,error:result.error==='conflict'?'최초 달성 지정이 변경되었습니다. 새로고침해 주세요.':'승인된 해당 배지 증빙이 있는 기록에만 최초 달성을 지정할 수 있습니다.'});
+    res.json({ok:true,firsts:store.firsts(),publication:store.publication()});
   });
   adminRouter.post('/entries/:id/:action',async(req,res)=>{
     const id=Number(req.params.id);
@@ -146,6 +169,11 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     if (action === 'revoke' && row.status !== 'approved') return res.status(409).json({ok:false,error:'등재된 기록만 취소할 수 있습니다.'});
     if (action === 'retry' && row.status !== 'review') return res.status(409).json({ok:false,error:'관리자 검토 대기 기록만 재판독할 수 있습니다.'});
     if (action === 'reject' && !['review','queued','processing'].includes(row.status)) return res.status(409).json({ok:false,error:'검토 중인 기록만 반려할 수 있습니다.'});
+    if(row.kind==='speedrun') {
+      if(action==='retry')return res.status(400).json({ok:false,error:'스피드런은 자동 판독하지 않습니다. 관리자가 다시보기를 확인해 주세요.'});
+      const best=store.bestSpeedrun(row.payload.channelId,row.id);
+      if(action==='approve'&&best&&row.payload.centiseconds>=best.payload.centiseconds)return res.status(409).json({ok:false,error:'이전 승인 스피드런보다 짧은 기록만 승인할 수 있습니다.'});
+    }
     const status={approve:'approved',reject:'rejected',revoke:'rejected',retry:'queued'}[action];
     const note=String(req.body?.note || '').trim().slice(0,500);
     const report=action === 'approve' ? {...row.report,automatic:false} : row.report;

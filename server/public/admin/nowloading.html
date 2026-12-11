@@ -24,11 +24,12 @@
         <button type="button" class="tab" data-status="rejected" aria-pressed="false">반려·취소 <span class="badge" id="count-rejected">0</span></button>
         <button type="button" class="tab" data-status="all" aria-pressed="false">전체 <span class="badge" id="count-all">0</span></button>
       </div>
-      <label class="nl-filter">리그<select id="league" class="xp-input"><option value="">모든 리그</option><option value="record">명예의 전당</option><option value="shortcut">풍선컵</option></select></label>
+      <label class="nl-filter">리그<select id="league" class="xp-input"><option value="">모든 리그</option><option value="record">명예의 전당</option><option value="shortcut">풍선컵</option><option value="speedrun">스피드런</option></select></label>
       <label class="nl-filter nl-search">검색<input type="search" id="search" class="xp-input" placeholder="스트리머 이름 또는 접수 번호"></label>
       <label class="nl-filter" id="linkFilterLabel" hidden>증빙 링크<select id="linkFilter" class="xp-input"><option value="all">전체</option><option value="missingClip">클립 없음</option><option value="missingVod">다시보기 없음</option><option value="complete">클립·다시보기 있음</option></select></label>
     </div>
     <p id="viewHint" class="nl-hint">증빙을 확인한 뒤 승인하세요. 기록 수정에서 시간·날짜·배지·노풍선 재도전 여부와 링크를 바꿀 수 있습니다.</p>
+    <p class="nl-hint">최초 달성 배지는 종류별 전체 1명입니다. 승인된 기록의 최초 달성 버튼으로 지정·변경·해제할 수 있습니다. 첫 스피드런 승인 시 최초 스피드런 배지가 함께 지정됩니다.</p>
     <p id="state" role="status" aria-live="polite"></p>
     <section id="entries" aria-label="접수 기록"></section>
     <p id="empty" class="empty" hidden>조건에 맞는 기록이 없습니다.</p>
@@ -40,8 +41,8 @@
     <p id="editIdentity" class="nl-edit-identity"></p>
     <p id="editHint" class="nl-hint"></p>
     <fieldset><legend>기록 정보</legend><div class="nl-edit-grid">
-      <label class="nl-field">리그<select id="editKind" class="xp-input"><option value="record">명예의 전당</option><option value="shortcut">풍선컵</option></select></label>
-      <div class="nl-field"><span>로딩에 쓴 시간</span><div class="nl-time"><label><input id="editHours" type="number" min="0" max="999" required class="xp-input">시간</label><label><input id="editMinutes" type="number" min="0" max="59" required class="xp-input">분</label><label><input id="editSeconds" type="number" min="0" max="59" required class="xp-input">초</label></div></div>
+      <label class="nl-field">리그<select id="editKind" class="xp-input"><option value="record">명예의 전당</option><option value="shortcut">풍선컵</option><option value="speedrun">스피드런</option></select></label>
+      <div class="nl-field"><span id="editTimeLabel">로딩에 쓴 시간</span><div class="nl-time"><label><input id="editHours" type="number" min="0" max="999" required class="xp-input">시간</label><label><input id="editMinutes" type="number" min="0" max="59" required class="xp-input">분</label><label><input id="editSeconds" type="number" min="0" max="59" required class="xp-input">초</label><label id="editHundredthsField" hidden>.<input id="editHundredths" type="number" min="0" max="99" value="0" class="xp-input" aria-label="소수점 둘째 자리"></label></div></div>
       <label class="nl-field">클리어 날짜<input id="editDate" type="date" required class="xp-input"></label>
       <label class="nl-field">스트리머 색상 코드<input id="editColor" type="text" required pattern="#[a-fA-F0-9]{3}([a-fA-F0-9]{3})?" placeholder="#000080" class="xp-input"></label>
     </div></fieldset>

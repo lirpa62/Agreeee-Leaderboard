@@ -13,12 +13,12 @@ function createPublisher(store, repoDir, { push = true, profileLookup, now = () 
     const manifestPath=path.join(repoDir,'records.json');
     if (state.revision === state.published) {
       let valid=false;
-      try {const manifest=JSON.parse(await fs.readFile(manifestPath,'utf8'));valid=manifest.version===1 && manifest.recordSchema===2 && manifest.revision===state.revision;}catch{}
+      try {const manifest=JSON.parse(await fs.readFile(manifestPath,'utf8'));valid=manifest.version===1 && manifest.recordSchema===3 && manifest.revision===state.revision;}catch{}
       // A migration commit whose first push failed must also be retried.
       if(valid && (!push || await git('rev-list','--count','origin/main..HEAD')==='0'))return;
     }
     const firstPublicationAt=now();
-    const snapshot = publicRecords(store.approved()).map(record=>({...record,listedAt:record.listedAt || firstPublicationAt}));
+    const snapshot = publicRecords(store.approved(),store.firsts()).map(record=>({...record,listedAt:record.listedAt || firstPublicationAt}));
     if(profileLookup)for(const record of snapshot) {
       if(record.channelImageUrl)continue;
       const saved=profiles.get(record.channelId);
@@ -32,7 +32,7 @@ function createPublisher(store, repoDir, { push = true, profileLookup, now = () 
     const output = path.join(repoDir, 'data.js');
     await fs.writeFile(output + '.tmp', `// Generated from reviewed NowLoading submissions.\nglobalThis.NOWLOADING_RECORDS = ${JSON.stringify(snapshot,null,2)};\n`, {mode:0o644});
     await fs.rename(output + '.tmp', output);
-    await fs.writeFile(manifestPath+'.tmp',JSON.stringify({version:1,recordSchema:2,revision:state.revision,recordIds:snapshot.map(record=>record.id)},null,2)+'\n',{mode:0o644});
+    await fs.writeFile(manifestPath+'.tmp',JSON.stringify({version:1,recordSchema:3,revision:state.revision,recordIds:snapshot.map(record=>record.id)},null,2)+'\n',{mode:0o644});
     await fs.rename(manifestPath+'.tmp',manifestPath);
     const dirty = await git('status','--porcelain','--','data.js','records.json');
     if (dirty) {

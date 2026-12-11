@@ -76,12 +76,13 @@ function safe(value, fallback = "—") {
 function nowloadingPayload(sub,{id,title,color,state,message}) {
   const fields=[
     {name:'스트리머',value:safe(sub.streamerName),inline:true},
-    {name:'리그',value:sub.kind==='shortcut'?'풍선컵':'명예의 전당',inline:true},
-    {name:'로딩에 쓴 시간',value:safe(sub.gameTime),inline:true},
+    {name:'리그',value:sub.kind==='speedrun'?'스피드런':sub.kind==='shortcut'?'풍선컵':'명예의 전당',inline:true},
+    {name:sub.kind==='speedrun'?'클리어 시간':'로딩에 쓴 시간',value:safe(sub.gameTime),inline:true},
     {name:'클리어 날짜',value:safe(sub.clearDate),inline:true},
     {name:'처리 상태',value:state,inline:true},
     {name:'채널',value:safe(sub.channelUrl)},
   ];
+  if(sub.kind==='speedrun')fields.push({name:'다시보기 구간',value:`${sub.vodStart} → ${sub.vodEnd}`});
   if(message)fields.push({name:'판독·검토 안내',value:safe(message)});
   for(const [key,label] of [['clipUrl','클립'],['badgeClipUrl','배지 추가 클립'],['vodUrl','다시보기']])if(sub[key])fields.push({name:label,value:safe(sub[key])});
   let url;try{url=new URL('/admin/nowloading.html',ADMIN_URL).href;}catch{}
@@ -95,7 +96,7 @@ function notifyNowloadingSubmission(sub, {id,status}={}) {
     title:review?'🔎 NowLoading 관리자 승인 필요':'NowLoading 기록 등록 요청',
     color:review?COLORS.warning:COLORS.info,
     state:review?'관리자 수동 승인 대기':'클립 자동 판독 대기',
-    message:review?'다시보기만 제출되어 관리자 수동 확인을 기다립니다.':null,
+    message:review?(sub.kind==='speedrun'?'스피드런은 세이브 삭제·타이머·시작/종료 구간을 관리자에게 확인받습니다.':'다시보기만 제출되어 관리자 수동 확인을 기다립니다.'):null,
   }));
 }
 

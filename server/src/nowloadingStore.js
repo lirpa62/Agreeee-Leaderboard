@@ -23,6 +23,7 @@ function createStore(directory) {
   );
   CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL,
     action TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS first_achievements (kind TEXT PRIMARY KEY CHECK(kind IN ('main','ending','speedrun')),channel_id TEXT NOT NULL,entry_id INTEGER NOT NULL,created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS publication (id INTEGER PRIMARY KEY CHECK(id=1),
     revision INTEGER NOT NULL DEFAULT 0, published INTEGER NOT NULL DEFAULT 0, error TEXT);
   INSERT OR IGNORE INTO publication(id,revision) VALUES(1,1);`);
@@ -57,10 +58,32 @@ function createStore(directory) {
     db.prepare('UPDATE entries SET status=?,report=?,note=?,reviewed_at=?,published_at=NULL,revision=? WHERE id=?')
       .run(status, report ? JSON.stringify(report) : JSON.stringify(before.report), note || null, now, revision, id);
     db.prepare('INSERT INTO audit(entry_id,action,note,created_at) VALUES(?,?,?,?)').run(id, action, note || null, now);
+    if(status==='approved'&&before.kind==='speedrun'&&!db.prepare("SELECT 1 FROM first_achievements WHERE kind='speedrun'").get()&&db.prepare("SELECT count(*) AS n FROM entries WHERE kind='speedrun' AND status='approved'").get().n===1) {
+      db.prepare("INSERT INTO first_achievements(kind,channel_id,entry_id,created_at) VALUES('speedrun',?,?,?)").run(before.channel_id,id,now);
+      db.prepare('INSERT INTO audit(entry_id,action,note,created_at) VALUES(?,?,?,?)').run(id,'first_speedrun','첫 유효 스피드런 승인으로 최초 달성 배지를 지정했습니다.',now);
+    }
     return get(id);
   });
   return {
     get, list, change,
+    bestSpeedrun(channelId,excludeId=0) {
+      return decode(db.prepare("SELECT * FROM entries WHERE channel_id=? AND kind='speedrun' AND status='approved' AND id<>? ORDER BY COALESCE(json_extract(payload,'$.centiseconds'),json_extract(payload,'$.seconds')*100),id LIMIT 1").get(channelId,excludeId));
+    },
+    firsts() {return Object.fromEntries(db.prepare('SELECT * FROM first_achievements').all().map(row=>[row.kind,{channelId:row.channel_id,entryId:row.entry_id}]));},
+    setFirst: db.transaction((kind,id,{remove=false,expected=null,note=''}={})=>{
+      if(!['main','ending','speedrun'].includes(kind))return {error:'invalid'};
+      const before=db.prepare('SELECT * FROM first_achievements WHERE kind=?').get(kind);
+      if((before?.entry_id ?? null)!==expected)return {error:'conflict'};
+      const row=get(id),p=row?.payload;
+      if(!row||row.status!=='approved'||(remove?before?.channel_id!==p.channelId:
+        kind==='main'?!p.hasClearBadge||p.kind==='shortcut':kind==='ending'?!p.hasTrueEndingBadge||p.kind==='shortcut':p.kind!=='speedrun'))return {error:'ineligible'};
+      const now=new Date().toISOString();
+      if(remove)db.prepare('DELETE FROM first_achievements WHERE kind=?').run(kind);
+      else db.prepare('INSERT INTO first_achievements(kind,channel_id,entry_id,created_at) VALUES(?,?,?,?) ON CONFLICT(kind) DO UPDATE SET channel_id=excluded.channel_id,entry_id=excluded.entry_id,created_at=excluded.created_at').run(kind,p.channelId,id,now);
+      db.prepare('UPDATE publication SET revision=revision+1 WHERE id=1').run();
+      db.prepare('INSERT INTO audit(entry_id,action,note,created_at) VALUES(?,?,?,?)').run(id,'first_'+kind,JSON.stringify({remove,before:before?.channel_id||null,after:remove?null:p.channelId,note}),now);
+      return {ok:true};
+    }),
     edit: db.transaction((id, payload, expectedVersion, note) => {
       const before=get(id);
       if (!before) return {error:'missing'};

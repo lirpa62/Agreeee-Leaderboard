@@ -5,10 +5,25 @@ function clipId(value) {
   try { const u = new URL(value); return u.protocol === 'https:' && u.hostname === 'chzzk.naver.com' && !u.username && !u.password && !u.port ? /^\/clips\/([A-Za-z0-9_-]{5,80})\/?$/.exec(u.pathname)?.[1] || null : null; }
   catch { return null; }
 }
+function formatTime(ticks, precise=false) {
+  const whole=Math.floor(ticks/100);
+  return `${Math.floor(whole/3600)}:${String(Math.floor(whole%3600/60)).padStart(2,'0')}:${String(whole%60).padStart(2,'0')}${precise?'.'+String(ticks%100).padStart(2,'0'):''}`;
+}
+function timestamp(value) {
+  const m=/^(\d{1,4}):([0-5]\d):([0-5]\d)(?:\.(\d{1,2}))?$/.exec(String(value || '').trim());
+  return m?((Number(m[1])*3600+Number(m[2])*60+Number(m[3]))*100+Number((m[4] || '').padEnd(2,'0'))):null;
+}
+function vodLink(value) {
+  try {const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&(
+    (u.hostname==='chzzk.naver.com'&&/^\/video\/\d+\/?$/.test(u.pathname)) ||
+    (['youtube.com','www.youtube.com','m.youtube.com'].includes(u.hostname)&&((u.pathname==='/watch'&&/^[\w-]{11}$/.test(u.searchParams.get('v') || ''))||/^\/(?:live|embed)\/[\w-]{11}\/?$/.test(u.pathname))) ||
+    (u.hostname==='youtu.be'&&/^\/[\w-]{11}\/?$/.test(u.pathname)));
+  }catch{return false;}
+}
 function validate(body) {
   const errors = [];
-  const kind = body.kind;
-  if (!['record', 'shortcut'].includes(kind)) errors.push('명예의 전당 또는 풍선컵을 선택해 주세요.');
+  const kind = body.kind,speedrun=kind==='speedrun';
+  if (!['record', 'shortcut','speedrun'].includes(kind)) errors.push('명예의 전당·풍선컵·스피드런 중 선택해 주세요.');
   const streamerName = String(body.streamerName || '').trim();
   if (!streamerName || streamerName.length > 50) errors.push('스트리머 이름은 1~50자로 입력해 주세요.');
   const channelId = extractChannelId(body.channelUrl);
@@ -16,7 +31,10 @@ function validate(body) {
   const time = body.gameTime || {};
   const parts = [time.hours, time.minutes, time.seconds].map(Number);
   if (parts.some(n => !Number.isInteger(n) || n < 0) || parts[0] > 999 || parts[1] >= 60 || parts[2] >= 60) errors.push('로딩 시간을 시간·분·초의 정수로 입력해 주세요.');
-  const seconds = parts[0] * 3600 + parts[1] * 60 + parts[2];
+  const hundredths=speedrun?Number(time.hundredths ?? 0):0;
+  if(!Number.isInteger(hundredths)||hundredths<0||hundredths>99)errors.push('소수점 둘째 자리는 0~99의 정수로 입력해 주세요.');
+  const centiseconds=(parts[0]*3600+parts[1]*60+parts[2])*100+hundredths;
+  const seconds=centiseconds/100;
   if (!Number.isFinite(seconds) || seconds <= 0) errors.push('로딩 시간은 0초보다 커야 합니다.');
   const clearDate = String(body.clearDate || '');
   const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -34,15 +52,24 @@ function validate(body) {
   const vodError = validateUrl(vodUrl, '다시보기', [...CHZZK_HOSTS, ...YOUTUBE_HOSTS], '치지직 또는 유튜브 주소를 입력해 주세요.');
   if (vodError) errors.push(vodError);
   if (!clipUrl && !badgeClipUrl && !vodUrl) errors.push('클립 또는 다시보기 증빙이 필요합니다.');
+  let vodStart='',vodEnd='';
+  if(speedrun) {
+    if(clipUrl||badgeClipUrl)errors.push('스피드런은 클립 대신 전체 다시보기를 제출해 주세요.');
+    if(!vodLink(vodUrl))errors.push('스피드런은 치지직 또는 유튜브 다시보기 주소가 필요합니다.');
+    const start=timestamp(body.vodStart),end=timestamp(body.vodEnd);
+    if(start===null||end===null||end<=start)errors.push('다시보기 시작·종료 시간을 시:분:초 형식으로 입력하고 종료를 시작보다 늦게 지정해 주세요.');
+    else {vodStart=formatTime(start,true);vodEnd=formatTime(end,true);}
+  }
   return errors.length ? { ok: false, errors } : { ok: true, value: {
     kind, streamerName, channelId, channelUrl: `https://chzzk.naver.com/${channelId}`,
-    seconds, gameTime: `${parts[0]}:${String(parts[1]).padStart(2,'0')}:${String(parts[2]).padStart(2,'0')}`,
+    seconds, ...(speedrun?{centiseconds,vodStart,vodEnd}:{}), gameTime:formatTime(centiseconds,speedrun),
     clearDate, color: color || '#000080', clipUrl, badgeClipUrl, vodUrl,
-    hasClearBadge: body.hasClearBadge === true, hasTrueEndingBadge: body.hasTrueEndingBadge === true,
-    isShortcut: kind === 'shortcut', isRetry: body.isRetry === true, isCasual: false,
+    hasClearBadge: speedrun || body.hasClearBadge === true, hasTrueEndingBadge: !speedrun && body.hasTrueEndingBadge === true,
+    isShortcut: kind === 'shortcut', isRetry: !speedrun && body.isRetry === true, isCasual: false,
   } };
 }
 function decide(payload, report) {
+  if(payload.kind==='speedrun')return {approved:false,needsBadgeClip:false,reasons:['스피드런은 자동 판독 없이 관리자가 전체 다시보기의 세이브 삭제·타이머·시작 및 종료 구간을 확인합니다.']};
   if (report.manualOnly) return {approved:false,needsBadgeClip:false,reasons:['다시보기만 제출되어 OCR 없이 관리자 수동 승인을 기다립니다.']};
   const reasons = [];
   if (report.channelId !== payload.channelId) reasons.push('증빙 채널을 확인하지 못했거나 제출 채널과 다릅니다.');
@@ -66,13 +93,13 @@ function decide(payload, report) {
   if (payload.hasTrueEndingBadge) reasons.push('추가 엔딩 배지는 관리자 확인이 필요합니다.');
   return { approved: reasons.length === 0, needsBadgeClip, reasons };
 }
-function publicRecords(entries) {
+function publicRecords(entries, firsts={}) {
   const best = new Map();
   for (const row of entries) {
     const p = row.payload, key = `${p.channelId}:${p.kind}`;
     if (!best.has(key) || best.get(key).seconds > p.seconds) best.set(key, {
       id: row.id, name: p.streamerName, channelId: p.channelId, channelUrl: p.channelUrl,
-      kind: p.kind, seconds: p.seconds, gameTime: p.gameTime, clearDate: p.clearDate,
+      kind: p.kind, seconds: p.seconds, ...(p.kind==='speedrun'?{centiseconds:p.centiseconds,vodStart:p.vodStart,vodEnd:p.vodEnd}:{}), gameTime: p.gameTime, clearDate: p.clearDate,
       listedAt: row.first_published_at || null,
       color: p.color, hasClearBadge: p.hasClearBadge, hasTrueEndingBadge: p.hasTrueEndingBadge,
       channelImageUrl: profileUrl(row.report?.channelImageUrl),
@@ -80,10 +107,16 @@ function publicRecords(entries) {
       automatic: row.report?.automatic === true,
     });
   }
-  return [...best.values()].sort((a,b) => a.seconds - b.seconds || a.id - b.id);
+  const runs=new Map([...best.values()].filter(p=>p.kind==='speedrun').map(p=>[p.channelId,p]));
+  return [...best.values()].map(p=>({...p,
+    firstClear:p.kind!=='shortcut'&&p.hasClearBadge&&firsts.main?.channelId===p.channelId,
+    firstEnding:p.kind!=='shortcut'&&p.hasTrueEndingBadge&&firsts.ending?.channelId===p.channelId,
+    hasSpeedrun:runs.has(p.channelId),firstSpeedrun:runs.has(p.channelId)&&firsts.speedrun?.channelId===p.channelId,
+    ...(runs.has(p.channelId)?{speedrunTime:runs.get(p.channelId).gameTime}:{}),
+  })).sort((a,b) => a.seconds - b.seconds || a.id - b.id);
 }
 function profileUrl(value) {
   try {const url=new URL(value);return url.protocol==='https:' && /(^|\.)pstatic\.net$/i.test(url.hostname) && !url.username && !url.password ? url.href : null;}
   catch{return null;}
 }
-module.exports = { validate, decide, publicRecords, clipId, profileUrl };
+module.exports = { validate, decide, publicRecords, clipId, profileUrl, formatTime, timestamp, vodLink };
