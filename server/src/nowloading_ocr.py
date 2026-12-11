@@ -139,12 +139,16 @@ def recognize(image, frame):
         for column in columns:
             if not spans or column-spans[-1][1]>2: spans.append([int(column),int(column)])
             else: spans[-1][1]=int(column)
-        if not spans: return [],[],[]
-        start,end=max(spans,key=lambda span:span[1]-span[0])
-        if end-start<80: return [],[],[]
-        box=(max(0,start/160-.003),max(0,band[0]-2)/source.height,min(1,(end+1)/160+.003),min(source.height,band[-1]+3)/source.height)
-    header = lines(image,box,'eng',title=True)
-    anchor = game_title(header)
+        full_box=(0,max(0,band[0]-2)/source.height,1,min(source.height,band[-1]+3)/source.height)
+        box=full_box
+        if spans:
+            start,end=max(spans,key=lambda span:span[1]-span[0])
+            if end-start>=80:
+                box=(max(0,start/160-.003),full_box[1],min(1,(end+1)/160+.003),full_box[3])
+        # Read the original layout first; retry a smaller crop only when an overlay interferes.
+        inset_box=(.06,max(0,band[0]-8)/source.height,.94,min(source.height,band[-1]+8)/source.height)
+        title_boxes=list(dict.fromkeys((full_box,box,inset_box)))
+    anchor=any(game_title(lines(image,box,'eng',title=True)) for box in title_boxes)
     times, badges, loading_badges = [], [], []
     if not anchor:
         return times, badges, loading_badges

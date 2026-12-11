@@ -74,6 +74,20 @@ class OCRRegression(unittest.TestCase):
             self.assertEqual(len(times),1)
             self.assertEqual(times[0]['frame'],'same-frame')
 
+    def test_title_retry_preserves_the_original_layout_as_first_choice(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root,badge='badges-two.png')
+            title_reads=[]
+            def title_fallback(*args,**kwargs):
+                if not kwargs.get('title'): return []
+                title_reads.append(args[1])
+                return [] if len(title_reads)==1 else [{'text':'FINAL TALES QUEST ver1.0.0','confidence':90,'x':.08}]
+            with patch.object(ocr,'lines',side_effect=title_fallback):
+                _,clear,_=ocr.recognize(image,'fallback')
+            self.assertGreaterEqual(len(title_reads),2)
+            self.assertEqual((title_reads[0][0],title_reads[0][2]),(0,1))
+            self.assertTrue(clear)
+
     def test_low_confidence_consensus_still_requires_the_original_confidence_floor(self):
         with tempfile.TemporaryDirectory() as root:
             image=self.frame(root,time='time-54834.png')
