@@ -142,7 +142,7 @@ def numeric_time(image,label):
     if len(set(row['seconds'] for row in observations))!=1: return None
     return max(observations,key=lambda row:row['confidence'])
 
-def game_anchor(image):
+def game_anchor(image, context=None):
     with Image.open(image) as source:
         preview=source.convert('RGB').resize((160,source.height))
         band=[]
@@ -152,6 +152,8 @@ def game_anchor(image):
             elif len(band)>6: break
             elif band: band=[]
         if len(band)<7: return False
+        if context is not None:
+            context['window']=(source.width,source.height,band[0],band[-1])
         # The top edge is blue before title glyphs and most overlays begin.
         pixels=np.asarray(preview,dtype=np.int16)[band[0]:band[0]+min(4,len(band))]
         blue=(pixels[:,:,2]>pixels[:,:,0]+40)&(pixels[:,:,2]>pixels[:,:,1]+30)&(pixels[:,:,2]>80)
@@ -166,19 +168,32 @@ def game_anchor(image):
             start,end=max(spans,key=lambda span:span[1]-span[0])
             if end-start>=80:
                 box=(max(0,start/160-.003),full_box[1],min(1,(end+1)/160+.003),full_box[3])
+                if context is not None:context['rightEdge']=end+1
         # Read the original layout first; retry a smaller crop only when an overlay interferes.
         inset_box=(.06,max(0,band[0]-8)/source.height,.94,min(source.height,band[-1]+8)/source.height)
         title_boxes=list(dict.fromkeys((full_box,box,inset_box)))
-    return any(game_title(lines(image,box,'eng',title=True)) for box in title_boxes)
+    for box in title_boxes:
+        rows=lines(image,box,'eng',title=True)
+        if context is not None:
+            context.setdefault('titles',[]).extend(row['text'] for row in rows)
+        if game_title(rows):
+            if context is not None:context['verified']=True
+            return True
+    return False
 
-def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_times=False):
+def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_times=False, title_context=None, neighboring_titles=None):
     times, badges, loading_badges = [], [], []
     visual=match_badges(image,include_ending=True) if inspect_badges and include_ending else {'loading':False,'mainClear':False}
     # Badge-only updates never need text from result/title screens. Reject a
     # missing triple before title OCR; a known triple plus blue window already
     # meets the existing portrait anchor rule. Keep the original title fallback.
     if skip_times and not visual.get('trueEnding'):return times,badges,loading_badges
-    anchor=True if skip_times and visual.get('windowAnchor') else game_anchor(image)
+    # Only the video analyzer supplies a bounded, independently verified title pair.
+    # Recovery reads time only; it cannot establish badges from an obscured title.
+    if neighboring_titles or (skip_times and visual.get('windowAnchor')):
+        anchor=True
+    else:
+        anchor=game_anchor(image,title_context) if title_context is not None else game_anchor(image)
     if not anchor and not (include_ending and visual.get('windowAnchor') and visual.get('trueEnding')):
         return times, badges, loading_badges
     if inspect_badges and not include_ending:visual=match_badges(image)
@@ -224,13 +239,15 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         seen_labels.add(key)
         if not .35<=label['x']<=.78: continue
         candidate=numeric_time(image,label)
-        if candidate: times.append({'frame':frame,**candidate})
+        if candidate:
+            if neighboring_titles:candidate={**candidate,'anchorSource':'neighboring-game-titles','anchorFrames':neighboring_titles}
+            times.append({'frame':frame,**candidate})
     # Several OCR crops can see the same line. One frame is still only one observation.
     values={row['seconds'] for row in times}
     times=[max(times,key=lambda row:row['confidence'])] if len(values)==1 else []
     return times, badges, loading_badges
 
-def analyze_images(images, kind='record', true_ending=False):
+def analyze_images(images, kind='record', true_ending=False, title_contexts=None):
     true_ending=true_ending or kind=='ending'
     result = {'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': [], 'frameCount': len(images)}
     if true_ending:result['trueEndingBadgeFrames']=[]
@@ -238,13 +255,61 @@ def analyze_images(images, kind='record', true_ending=False):
         required=result['trueEndingBadgeFrames' if true_ending else 'loadingBadgeFrames' if kind=='shortcut' else 'clearBadgeFrames']
         # Keep reading time in every sampled frame, even after the league's badge is proven.
         inspect_badges=len({row['frame'] for row in required}) < 2
-        times, badges, loading_badges = recognize(image, frame, inspect_badges=inspect_badges,include_ending=True,skip_times=kind=='ending') if true_ending else recognize(image, frame, inspect_badges=inspect_badges)
+        context={}
+        options={'title_context':context} if title_contexts is not None else {}
+        times, badges, loading_badges = recognize(image, frame, inspect_badges=inspect_badges,include_ending=True,skip_times=kind=='ending',**options) if true_ending else recognize(image, frame, inspect_badges=inspect_badges,**options)
+        if title_contexts is not None:title_contexts[frame]=context
         result['times'].extend(times)
         result['clearBadgeFrames'].extend(row for row in badges if row.get('kind')!='true-ending')
         if true_ending:result['trueEndingBadgeFrames'].extend(row for row in badges if row.get('kind')=='true-ending')
         result['loadingBadgeFrames'].extend(loading_badges)
         if kind=='ending' and len({row['frame'] for row in result['trueEndingBadgeFrames']})>=2:break
     return result
+
+def title_identity(context, full=False):
+    """A partial suffix alone never identifies the game; full neighbors are mandatory."""
+    identities=set()
+    for text in context.get('titles',[]):
+        value=normalized(text)
+        match=re.search(r'(?:finaltalesquest|(?:talesquest|alesquest|lesquest|esquest))ver(\d{3,6})(?!\d)',value)
+        if match and (not full or context.get('verified')):identities.add(match[1])
+    return next(iter(identities)) if len(identities)==1 else None
+
+def neighboring_title_pair(frame, contexts):
+    """Require the same game/version and window before AND after a short occlusion."""
+    match=re.fullmatch(r'main-(\d{4})\.png',frame)
+    context=contexts.get(frame,{})
+    identity=title_identity(context)
+    window=context.get('window')
+    edge=context.get('rightEdge')
+    if not match or not identity or not window or edge is None or context.get('verified'):return None
+    index=int(match[1]);before=[];after=[]
+    for name,other in contexts.items():
+        number=re.fullmatch(r'main-(\d{4})\.png',name)
+        if not number or title_identity(other,full=True)!=identity:continue
+        layout=other.get('window')
+        if not layout or layout[:2]!=window[:2] or any(abs(a-b)>4 for a,b in zip(layout[2:],window[2:])):continue
+        if other.get('rightEdge') is None or abs(other['rightEdge']-edge)>1:continue
+        offset=int(number[1])-index
+        # Coarse samples are two seconds apart. No cross-clip or distant title reuse.
+        if -6<=offset<0:before.append((offset,name))
+        if 0<offset<=6:after.append((offset,name))
+    return [max(before)[1],min(after)[1]] if before and after else None
+
+def recover_obscured_times(images, contexts, result):
+    if len({row['seconds'] for row in result['times']})>1 or len({row['frame'] for row in result['times']})>=2:return
+    inspected=0
+    for frame,image in images:
+        pair=neighboring_title_pair(frame,contexts)
+        if not pair:continue
+        times,_,_=recognize(image,frame,inspect_badges=False,neighboring_titles=pair)
+        inspected+=1
+        result['times'].extend(times)
+        # Keep later disagreements visible within the bounded recovery pass.
+        if inspected>=6:break
+    if inspected:
+        result['frameCount']+=inspected
+        result['timeAnchorRecovery']={'inspectedFrames':inspected,'source':'neighboring-game-titles'}
 
 def time_refinement_window(result, duration):
     """Only inspect a narrow neighborhood after one independently recognized result."""
@@ -334,7 +399,9 @@ def analyze_video(video, kind='record', true_ending=False):
         # Inspect the final seconds densely: badge tooltips can appear just before a clip ends.
         run(common + ['-sseof','-2','-i',str(video),'-an','-vf','fps=10,scale=1600:-2','-frames:v','20',str(root/'end-%04d.png')], timeout=30)
         images = [(file.name, file) for file in sorted(root.glob('*.png'))]
-        result = analyze_images(images, kind,true_ending)
+        contexts={}
+        result = analyze_images(images, kind,true_ending,title_contexts=contexts)
+        recover_obscured_times(images,contexts,result)
         if kind!='ending':refine_time(video, root, common, result, duration)
         result['duration'] = duration
         return result

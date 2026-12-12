@@ -4,6 +4,8 @@ TDLHqXZXCY (public CHZZK clip): title, 5:48:34 result line, two clean badges.
 edFg3CEJpz (public CHZZK clip): 2:32:15 result line.
 ZpyfE207yH (public CHZZK clip): 7:12:28 result line with thin compressed strokes.
 qs8Q8zjp8V (public CHZZK clip): scrolling 3:24:32 line whose binary crop reads 3:24:52.
+mW9HafO49s (public CHZZK clip): cropped 7:03:31 result label/time only. The clip's
+title is briefly obscured by an alert; no alert, chat or broadcaster is in this crop.
 xVesSKVEEg (public CHZZK clip): Loading badge without main-game badge.
 
 The image matcher reference main-clear-clean.png uses a separate clean badge crop

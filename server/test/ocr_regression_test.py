@@ -156,6 +156,93 @@ class OCRRegression(unittest.TestCase):
                 self.assertIsNone(ocr.numeric_time(image,label))
 
 
+class ObscuredTitleRegression(unittest.TestCase):
+    def contexts(self):
+        def context(text,verified=False,window=(1600,900,35,72)):
+            return {'titles':[text],'verified':verified,'window':window,'rightEdge':136}
+        return {
+            'main-0012.png':context('FINAL TALES QUEST ver1.0.2',True),
+            'main-0013.png':context('ES QUEST ver1.0.2'),
+            'main-0014.png':context('ES QUEST ver1.0.2'),
+            'main-0016.png':context('FINAL TALES QUEST ver1.0.2',True),
+        }
+
+    def test_partial_title_requires_matching_full_titles_on_both_sides(self):
+        contexts=self.contexts()
+        self.assertEqual(ocr.neighboring_title_pair('main-0013.png',contexts),['main-0012.png','main-0016.png'])
+        for missing in ['main-0012.png','main-0016.png']:
+            changed={key:value for key,value in contexts.items() if key!=missing}
+            self.assertIsNone(ocr.neighboring_title_pair('main-0013.png',changed))
+        self.assertIsNone(ocr.neighboring_title_pair('end-0001.png',contexts))
+        self.assertIsNone(ocr.neighboring_title_pair('main-0012.png',contexts))
+
+    def test_wrong_game_version_layout_or_distant_neighbor_cannot_authorize_time(self):
+        variants=[
+            ('main-0016.png','titles',['OTHER GAME ver1.0.2']),
+            ('main-0016.png','titles',['FINAL TALES QUEST ver1.0.3']),
+            ('main-0013.png','titles',['ES QUEST ver1.0.3']),
+            ('main-0013.png','titles',['OTHER QUEST ver1.0.2']),
+            ('main-0013.png','titles',['ES QUEST']),
+            ('main-0016.png','verified',False),
+            ('main-0016.png','window',(1280,720,35,72)),
+            ('main-0016.png','window',(1600,900,50,87)),
+            ('main-0016.png','rightEdge',120),
+            ('main-0013.png','rightEdge',None),
+        ]
+        for frame,key,value in variants:
+            with self.subTest(frame=frame,key=key,value=value):
+                contexts=self.contexts();contexts[frame][key]=value
+                self.assertIsNone(ocr.neighboring_title_pair('main-0013.png',contexts))
+        contexts=self.contexts();contexts['main-0020.png']=contexts.pop('main-0016.png')
+        self.assertIsNone(ocr.neighboring_title_pair('main-0013.png',contexts))
+
+    def test_recovery_never_receives_the_submitted_time_or_adds_badge_proof(self):
+        contexts=self.contexts();result={'times':[],'frameCount':4,'clearBadgeFrames':[],'loadingBadgeFrames':[]}
+        def recognize(image,frame,*,inspect_badges,neighboring_titles):
+            self.assertFalse(inspect_badges)
+            self.assertEqual(neighboring_titles,['main-0012.png','main-0016.png'])
+            return [{'frame':frame,'seconds':25411}],[],[]
+        with patch.object(ocr,'recognize',side_effect=recognize) as read:
+            ocr.recover_obscured_times([(name,Path(name)) for name in contexts],contexts,result)
+        self.assertEqual(read.call_count,2)
+        self.assertEqual(len({row['frame'] for row in result['times']}),2)
+        self.assertEqual(result['clearBadgeFrames'],[])
+
+    def test_recovery_is_bounded_and_never_hides_existing_time_conflicts(self):
+        contexts=self.contexts();images=[(name,Path(name)) for name in contexts]
+        for times in [[{'frame':'one','seconds':1},{'frame':'two','seconds':2}],
+                      [{'frame':'one','seconds':1},{'frame':'two','seconds':1}]]:
+            with patch.object(ocr,'recognize',side_effect=AssertionError('Already decided')):
+                ocr.recover_obscured_times(images,contexts,{'times':times})
+        with patch.object(ocr,'neighboring_title_pair',return_value=['before','after']),patch.object(ocr,'recognize',return_value=([],[],[])) as read:
+            ocr.recover_obscured_times([('frame',Path('unused'))]*20,{}, {'times':[],'frameCount':20})
+        self.assertEqual(read.call_count,6)
+
+    def test_a_later_recovery_disagreement_is_not_hidden_by_two_matches(self):
+        contexts=self.contexts();contexts['main-0015.png']=contexts['main-0014.png'].copy()
+        result={'times':[],'frameCount':5}
+        def recognize(image,frame,**kwargs):
+            return [{'frame':frame,'seconds':25431 if frame=='main-0015.png' else 25411}],[],[]
+        with patch.object(ocr,'recognize',side_effect=recognize):
+            ocr.recover_obscured_times(sorted((name,Path(name)) for name in contexts),contexts,result)
+        self.assertEqual([row['seconds'] for row in result['times']],[25411,25411,25431])
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real pixel OCR regression')
+    def test_verified_neighbors_preserve_numeric_consensus_and_time_provenance(self):
+        helper=OCRRegression()
+        with tempfile.TemporaryDirectory() as root:
+            for fixture,seconds in [('time-54834.png',20914),('time-70331.png',25411)]:
+                with self.subTest(fixture=fixture):
+                    image=helper.frame(root,time=fixture,title=False)
+                    self.assertEqual(ocr.recognize(image,'main-0013.png',inspect_badges=False)[0],[])
+                    times,clear,loading=ocr.recognize(image,'main-0013.png',inspect_badges=False,neighboring_titles=['main-0012.png','main-0016.png'])
+                    self.assertEqual([row['seconds'] for row in times],[seconds])
+                    self.assertEqual(times[0]['anchorSource'],'neighboring-game-titles')
+                    self.assertEqual(times[0]['anchorFrames'],['main-0012.png','main-0016.png'])
+                    self.assertGreaterEqual(times[0]['passes'],2)
+                    self.assertEqual((clear,loading),([],[]))
+
+
 class EndingRegression(unittest.TestCase):
     def portrait(self,root,variant=None):
         image=Image.new('RGB',(1280,2277),'black')
