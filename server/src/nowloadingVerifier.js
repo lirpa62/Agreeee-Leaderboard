@@ -3,7 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const execFile = promisify(require('node:child_process').execFile);
-const { clipId, decide } = require('./nowloadingRules');
+const { clipId, decide, retryEligibility } = require('./nowloadingRules');
 const { compareNames } = require('./validate');
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -113,8 +113,11 @@ async function inspectFile(file,{execute=execFile,kind='record',trueEnding=false
 function endingProven(report) {
   return new Set(report.trueEndingBadgeFrames.filter(row=>row.allThree===true).map(row=>row.frame)).size>=2;
 }
-async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download,inspect=inspectFile}={}) {
+async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download,inspect=inspectFile,shortcutRecord}={}) {
   const report = {times:[],clearBadgeFrames:[],loadingBadgeFrames:[],trueEndingBadgeFrames:[],channelId:null,followers:null};
+  const retry=retryEligibility(payload,shortcutRecord);
+  if(!retry.ok)return {...report,approved:false,automatic:false,needsBadgeClip:false,reasons:[retry.error]};
+  if(retry.base)report.retryBase=retry.base;
   const endingOnly=payload.kind==='ending';
   const clips = [...new Set((endingOnly?[payload.badgeClipUrl,payload.clipUrl]:[payload.clipUrl,payload.badgeClipUrl]).filter(Boolean))];
   if (!clips.length) return {...report,manualOnly:true,automatic:false,...decide(payload,{manualOnly:true})};
@@ -165,7 +168,7 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
     if(error instanceof InspectionError){report.errorCode=error.code;report.errorDetails={...error.details,clipId:error.details.clipId || activeClipId};}
   }
   finally {await fs.rm(temporary,{recursive:true,force:true});}
-  const decision = decide(payload,report);
+  const decision = decide(payload,report,{shortcutRecord});
   return {...report,...decision,automatic:decision.approved};
 }
 module.exports = { verify, inspectFile, mediaInfo, download };

@@ -75,7 +75,16 @@ function validate(body,{baseRecord}={}) {
     isShortcut: kind === 'shortcut', isRetry: !speedrun && body.isRetry === true, isCasual: false,
   } };
 }
-function decide(payload, report) {
+function retryEligibility(payload, shortcutRecord) {
+  if(payload.kind!=='record'||!payload.isRetry)return {ok:true};
+  const p=shortcutRecord?.payload;
+  if(shortcutRecord?.status!=='approved'||!Number.isSafeInteger(shortcutRecord?.id)||shortcutRecord.id<=0||p?.kind!=='shortcut'||p.channelId!==payload.channelId||!Number.isInteger(p.seconds)||p.seconds<=0)
+    return {ok:false,error:'노풍선 재도전은 같은 채널의 승인된 풍선컵 기록이 있어야 등록할 수 있습니다.'};
+  if(!Number.isInteger(payload.seconds)||payload.seconds<=p.seconds)
+    return {ok:false,error:`노풍선 재도전의 로딩 시간은 풍선컵 기록 ${p.gameTime}보다 길어야 합니다.`};
+  return {ok:true,base:{id:shortcutRecord.id,channelId:p.channelId,seconds:p.seconds,gameTime:p.gameTime}};
+}
+function decide(payload, report, {shortcutRecord}={}) {
   if(payload.kind==='speedrun')return {approved:false,needsBadgeClip:false,reasons:['스피드런은 자동 판독 없이 관리자가 전체 다시보기의 세이브 삭제·타이머·시작 및 종료 구간을 확인합니다.']};
   if (report.manualOnly) return {approved:false,needsBadgeClip:false,reasons:['다시보기만 제출되어 OCR 없이 관리자 수동 승인을 기다립니다.']};
   const reasons = [];
@@ -107,7 +116,8 @@ function decide(payload, report) {
   if (needsBadgeClip) reasons.push(payload.kind === 'shortcut'
     ? '클립에서 로딩 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 배지가 보이는 클립을 추가해 주세요.'
     : '클립에서 본편 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 클리어 배지가 보이는 클립을 추가해 주세요.');
-  if (payload.isRetry) reasons.push('숏컷 이후 노풍선 재도전 여부는 관리자 확인이 필요합니다.');
+  const retry=retryEligibility(payload,shortcutRecord);
+  if(!retry.ok)reasons.push(retry.error);
   // Three visually matched badges replace the former unconditional manual-only rule.
   if(payload.hasTrueEndingBadge&&new Set((report.trueEndingBadgeFrames || []).filter(row=>row.allThree===true).map(row=>row.frame)).size<2)return {approved:false,needsBadgeClip:true,reasons};
   return { approved: reasons.length === 0, needsBadgeClip, reasons };
@@ -142,4 +152,4 @@ function profileUrl(value) {
   try {const url=new URL(value);return url.protocol==='https:' && /(^|\.)pstatic\.net$/i.test(url.hostname) && !url.username && !url.password ? url.href : null;}
   catch{return null;}
 }
-module.exports = { validate, decide, publicRecords, clipId, profileUrl, formatTime, timestamp, vodLink };
+module.exports = { validate, decide, retryEligibility, publicRecords, clipId, profileUrl, formatTime, timestamp, vodLink };

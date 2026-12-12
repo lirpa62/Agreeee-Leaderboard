@@ -72,6 +72,9 @@ function createStore(directory) {
     hasTrueEnding(channelId) {
       return Boolean(db.prepare("SELECT 1 FROM entries WHERE channel_id=? AND status='approved' AND (kind='ending' OR (kind='record' AND json_extract(payload,'$.hasTrueEndingBadge')=1)) LIMIT 1").get(channelId));
     },
+    bestShortcut(channelId,excludeId=0) {
+      return decode(db.prepare("SELECT * FROM entries WHERE channel_id=? AND kind='shortcut' AND status='approved' AND id<>? ORDER BY json_extract(payload,'$.seconds'),id LIMIT 1").get(channelId,excludeId));
+    },
     bestSpeedrun(channelId,excludeId=0) {
       return decode(db.prepare("SELECT * FROM entries WHERE channel_id=? AND kind='speedrun' AND status='approved' AND id<>? ORDER BY COALESCE(json_extract(payload,'$.centiseconds'),json_extract(payload,'$.seconds')*100),id LIMIT 1").get(channelId,excludeId));
     },

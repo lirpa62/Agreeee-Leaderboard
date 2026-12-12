@@ -1,7 +1,7 @@
 const express = require('express');
 const { createStore, editVersion } = require('./nowloadingStore');
 const { createPublisher } = require('./nowloadingPublish');
-const { validate, clipId, decide } = require('./nowloadingRules');
+const { validate, clipId, decide, retryEligibility } = require('./nowloadingRules');
 const { verify } = require('./nowloadingVerifier');
 const limiter = require('./rateLimit');
 const { createDeploymentProbe, liveStatus }=require('./nowloadingDeployment');
@@ -36,9 +36,15 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     if (!row) return;
     busy=true;
     try {
-      const report=row.kind==='speedrun'?{manualOnly:true,automatic:false,...decide(row.payload,{manualOnly:true})}:await verifier(row.payload,chzzk);
+      const shortcutRecord=store.bestShortcut(row.payload.channelId,row.id),retry=retryEligibility(row.payload,shortcutRecord);
+      const report=!retry.ok?{times:[],clearBadgeFrames:[],loadingBadgeFrames:[],approved:false,automatic:false,needsBadgeClip:false,reasons:[retry.error]}
+        :row.kind==='speedrun'?{manualOnly:true,automatic:false,...decide(row.payload,{manualOnly:true})}:await verifier(row.payload,chzzk,{shortcutRecord});
       // A manual decision takes precedence over a later OCR result.
       if (store.get(row.id)?.status !== 'processing') return;
+      // The cup record may be revoked or edited while OCR is running.
+      const currentRetry=retryEligibility(row.payload,store.bestShortcut(row.payload.channelId,row.id));
+      if(!currentRetry.ok){report.approved=false;report.automatic=false;report.needsBadgeClip=false;report.reasons=[...new Set([...(report.reasons||[]),currentRetry.error])];delete report.retryBase;}
+      else if(currentRetry.base)report.retryBase=currentRetry.base;
       if(row.kind==='ending'&&report.approved&&!store.bestHall(row.payload.channelId)){
         report.approved=false;report.automatic=false;report.reasons=['승인된 본편 기록이 없어 진엔딩 배지 추가를 관리자에게 확인받아야 합니다.'];
       }
@@ -70,6 +76,12 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     const row=store.bestHall(id),p=row?.payload;
     res.set('Cache-Control','no-store').json({ok:true,base:p?{id:row.id,channelId:p.channelId,gameTime:p.gameTime,clearDate:p.clearDate,hasTrueEndingBadge:store.hasTrueEnding(id)}:null});
   });
+  publicRouter.get('/shortcut/:channelId',limiter({windowMs:60000,max:60}),(req,res)=>{
+    const id=req.params.channelId.toLowerCase();
+    if(!/^[a-f0-9]{32}$/.test(id))return res.status(400).json({ok:false,error:'채널 ID를 확인해 주세요.'});
+    const row=store.bestShortcut(id),p=row?.payload;
+    res.set('Cache-Control','no-store').json({ok:true,best:p?{id:row.id,channelId:p.channelId,seconds:p.seconds,gameTime:p.gameTime,clearDate:p.clearDate}:null});
+  });
   publicRouter.get('/speedrun/:channelId',limiter({windowMs:60000,max:60}),(req,res)=>{
     const id=req.params.channelId.toLowerCase();
     if(!/^[a-f0-9]{32}$/.test(id))return res.status(400).json({ok:false,error:'채널 ID를 확인해 주세요.'});
@@ -95,6 +107,8 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
       const previous=store.bestSpeedrun(checked.value.channelId);
       if(previous&&checked.value.centiseconds>=previous.payload.centiseconds)return res.status(409).json({ok:false,errors:[`이전 스피드런 ${previous.payload.gameTime}보다 짧은 기록만 등록할 수 있습니다.`]});
     }
+    const retry=retryEligibility(checked.value,store.bestShortcut(checked.value.channelId));
+    if(!retry.ok)return res.status(409).json({ok:false,errors:[retry.error]});
     const hasClip=Boolean(checked.value.clipUrl || checked.value.badgeClipUrl);
     if (hasClip && store.list('queued').length >= 20) return res.status(429).set('Retry-After','120').json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
     const created=store.create(checked.value);
@@ -157,6 +171,8 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     candidate.isShortcut=candidate.kind==='shortcut';
     const checked=validate(candidate,{baseRecord:row.kind==='ending'?store.get(p.baseEntryId):undefined});
     if (!checked.ok) return res.status(400).json({ok:false,error:checked.errors.join(' '),errors:checked.errors});
+    const retry=retryEligibility(checked.value,store.bestShortcut(checked.value.channelId,id));
+    if(!retry.ok)return res.status(409).json({ok:false,error:retry.error});
     const result=store.edit(id,checked.value,req.body.version,String(req.body.note || '').trim().slice(0,500));
     if (result.error) return res.status(409).json({ok:false,error:result.error==='processing'
       ? '자동 판독 중에는 수정할 수 없습니다. 판독이 끝난 뒤 새로고침해 주세요.'
@@ -190,6 +206,10 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
       if(action==='retry')return res.status(400).json({ok:false,error:'스피드런은 자동 판독하지 않습니다. 관리자가 다시보기를 확인해 주세요.'});
       const best=store.bestSpeedrun(row.payload.channelId,row.id);
       if(action==='approve'&&best&&row.payload.centiseconds>=best.payload.centiseconds)return res.status(409).json({ok:false,error:'이전 승인 스피드런보다 짧은 기록만 승인할 수 있습니다.'});
+    }
+    if(action==='approve') {
+      const retry=retryEligibility(row.payload,store.bestShortcut(row.payload.channelId,row.id));
+      if(!retry.ok)return res.status(409).json({ok:false,error:retry.error});
     }
     const status={approve:'approved',reject:'rejected',revoke:'rejected',retry:'queued'}[action];
     const note=String(req.body?.note || '').trim().slice(0,500);
