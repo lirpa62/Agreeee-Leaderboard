@@ -4,20 +4,21 @@ import numpy as np
 from PIL import Image
 
 ROOT=Path(__file__).with_name('badge-templates')
-TEMPLATES={name:[Image.open(file).convert('RGB') for file in sorted(ROOT.glob(name+'*.png'))]
-           for name in ('loading','main-clear')}
+TEMPLATES={name:[Image.open(file).convert('RGB') for file in sorted(ROOT.glob(name+'*.png')) if 'portrait' not in file.stem]
+           for name in ('loading','main-clear','true-ending')}
+PORTRAIT_TEMPLATES={name:[Image.open(file).convert('RGB') for file in sorted(ROOT.glob(name+'-portrait*.png'))] for name in ('loading','main-clear')}
 YY,XX=np.ogrid[:28,:28]
 MASK=(XX-13.5)**2+(YY-13.5)**2<12.5**2
 POINTS=[(y,x) for y in range(1,7) for x in range(1,7) if (x-3.5)**2+(y-3.5)**2<10]
 
-def candidates(image, template):
+def candidates(image, template, sizes=(18,20,22,24,26,28,30,32,36,40,44)):
     pixels=np.asarray(image,dtype=np.int16)
     height,width=pixels.shape[:2]
     reference=np.asarray(template.resize((28,28),Image.Resampling.BILINEAR),dtype=np.float32)[MASK]/255
     centered_reference=reference-reference.mean()
     reference_norm=np.linalg.norm(centered_reference)
     hits=[]
-    for size in (18,20,22,24,26,28,30,32,36,40,44):
+    for size in sizes:
         if size>=min(height,width): continue
         ref=np.asarray(template.resize((size,size),Image.Resampling.BILINEAR),dtype=np.int16)
         score=np.zeros(((height-size)//2+1,(width-size)//2+1),dtype=np.float32)
@@ -40,23 +41,44 @@ def candidates(image, template):
                     hits.append({'error':error,'correlation':correlation,'x':x,'y':y,'size':size})
     return hits
 
-def match_badges(path, debug=False):
+def match_badges(path, debug=False, include_ending=False):
     with Image.open(path) as source:
         normalized=source.convert('RGB').resize((1280,round(1280*source.height/source.width)),Image.Resampling.BILINEAR)
     width,height=normalized.size
     left,top,right,bottom=int(width*.62),int(height*.075),int(width*.97),int(height*.29)
+    window_anchor=False
+    if include_ending:
+        # Portrait clips may put the game below large captions. Search the title bar
+        # across the full height; recognition still requires all three known icons.
+        preview=np.asarray(normalized.resize((160,height)),dtype=np.int16)
+        blue=(preview[:,:,2]>preview[:,:,0]+40)&(preview[:,:,2]>preview[:,:,1]+30)&(preview[:,:,2]>80)
+        active=np.count_nonzero(blue,axis=1)>80
+        bands=[];start=None
+        for y,on in enumerate(list(active)+[False]):
+            if on and start is None:start=y
+            if not on and start is not None:
+                if 6<=y-start<=height*.12:bands.append((start,y))
+                start=None
+        if bands:
+            # The title bar is the first wide blue band, preceding the blue menu sky.
+            _,end=bands[0];top=end;bottom=min(height,end+int(width*.18));left=int(width*.58);right=int(width*.99);window_anchor=True
     region=normalized.crop((left,top,right,bottom))
     pixels=np.asarray(region,dtype=np.int16)
     red,green,blue=pixels[:,:,0],pixels[:,:,1],pixels[:,:,2]
     if np.count_nonzero((red>160)&(green>145)&(blue<120))<8 or np.count_nonzero((blue>100)&(blue>red+40)&(blue>green+20))<20:
         return {'loading':False,'mainClear':False}
-    found={name:sorted([hit for template in templates for hit in candidates(region,template)],key=lambda item:item['error'])
-           for name,templates in TEMPLATES.items()}
+    sizes=(18,20,22,24,26,28,30,32,36,40,44,48,52,56,60,64) if include_ending else (18,20,22,24,26,28,30,32,36,40,44)
+    found={name:sorted([hit for template in templates+(PORTRAIT_TEMPLATES.get(name,[]) if include_ending else []) for hit in candidates(region,template,sizes)],key=lambda item:item['error'])
+           for name,templates in TEMPLATES.items() if include_ending or name!='true-ending'}
     qualified={name:[hit for hit in rows if hit['error']<=.115 and hit['correlation']>=.83] for name,rows in found.items()}
     loading=qualified['loading']
     pairs=[(clock,hero) for clock in loading for hero in qualified['main-clear']
            if .018*width<=hero['x']-clock['x']<=.075*width and abs(hero['y']-clock['y'])<=8 and abs(hero['size']-clock['size'])<=6]
     result={'loading':bool(loading),'mainClear':bool(pairs)}
+    if include_ending:
+        triples=[(clock,hero,ending) for clock,hero in pairs for ending in qualified['true-ending'] if .018*width<=ending['x']-hero['x']<=.075*width and abs(ending['y']-hero['y'])<=8 and abs(ending['size']-hero['size'])<=8]
+        result['trueEnding']=bool(triples);result['windowAnchor']=window_anchor
+        if triples:result['endingConfidence']=round((1-max(hit['error'] for hit in triples[0]))*100,1)
     if loading: result['loadingConfidence']=round((1-loading[0]['error'])*100,1)
     if pairs: result['mainConfidence']=round((1-pairs[0][1]['error'])*100,1)
     if debug: result['best']={name:rows[:2] for name,rows in found.items()}

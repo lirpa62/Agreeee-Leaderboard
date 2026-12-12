@@ -69,7 +69,7 @@ test('Git publisher deploys approval, retries failed push, and deploys revocatio
   store.change(id,'rejected',null,'incorrect','revoke');await publisher.flush();
   assert.equal(fs.readFileSync(path.join(repo,'index.html'),'utf8'),'updated frontend');
   assert.equal(store.publication().published,3);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo,'records.json'),'utf8')),{version:1,recordSchema:3,revision:3,recordIds:[]});
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo,'records.json'),'utf8')),{version:1,recordSchema:4,revision:3,recordIds:[],badgeUpdateIds:[]});
   assert.ok(!fs.readFileSync(path.join(repo,'data.js'),'utf8').includes('"id": 1'));
   assert.ok(store.get(id).published_at);
 });
@@ -177,7 +177,7 @@ test('manifest migration keeps approved records, enriches public profiles and re
   assert.equal(store.publication().published,2);
   git('remote','set-url','origin',remote);await publisher.flush();
   assert.equal(lookups,1);assert.equal(store.get(id).status,'approved');
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo,'records.json'),'utf8')),{version:1,recordSchema:3,revision:2,recordIds:[id]});
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo,'records.json'),'utf8')),{version:1,recordSchema:4,revision:2,recordIds:[id],badgeUpdateIds:[]});
   assert.ok(fs.readFileSync(path.join(repo,'data.js'),'utf8').includes('public-profile.png'));
   assert.equal(git('rev-list','--count','origin/main..HEAD'),'0');
 });

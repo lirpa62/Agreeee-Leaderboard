@@ -156,6 +156,46 @@ class OCRRegression(unittest.TestCase):
                 self.assertIsNone(ocr.numeric_time(image,label))
 
 
+class EndingRegression(unittest.TestCase):
+    def portrait(self,root,variant=None):
+        image=Image.new('RGB',(1280,2277),'black')
+        with Image.open(FIXTURES/'badges-three-portrait.png') as crop:image.paste(crop,(0,680))
+        draw=ImageDraw.Draw(image)
+        if variant=='two':draw.rectangle((1080,765,1145,835),fill='#4bb7f5')
+        if variant=='wrong-third':image.paste(image.crop((1017,768,1070,831)),(1080,768))
+        if variant=='no-window':draw.rectangle((0,680,1279,740),fill='black')
+        file=Path(root)/'portrait.png';image.save(file);return file
+
+    def test_three_known_badges_in_portrait_without_hover_or_full_title(self):
+        with tempfile.TemporaryDirectory() as root:
+            result=match_badges(self.portrait(root),include_ending=True)
+            self.assertTrue(result['loading']);self.assertTrue(result['mainClear']);self.assertTrue(result['trueEnding']);self.assertTrue(result['windowAnchor'])
+
+    def test_missing_or_wrong_third_badge_cannot_prove_ending(self):
+        with tempfile.TemporaryDirectory() as root:
+            for variant in ['two','wrong-third']:
+                with self.subTest(variant=variant):
+                    result=match_badges(self.portrait(root,variant),include_ending=True)
+                    self.assertTrue(result['mainClear']);self.assertFalse(result['trueEnding'])
+
+    def test_portrait_triple_without_game_window_is_not_accepted(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(ocr,'game_anchor',return_value=False):
+                self.assertEqual(ocr.recognize(self.portrait(root,'no-window'),'none',include_ending=True,skip_times=True),([],[],[]))
+
+    def test_badge_only_skips_time_ocr_and_stops_after_two_distinct_frames(self):
+        row=lambda frame:{'frame':frame,'text':'3 badges','allThree':True,'kind':'true-ending'}
+        def recognize(image,frame,**kwargs):
+            self.assertTrue(kwargs['skip_times']);self.assertTrue(kwargs['include_ending']);return [],[row(frame)],[]
+        with patch.object(ocr,'recognize',side_effect=recognize) as read:
+            result=ocr.analyze_images([('one',Path('one')),('two',Path('two')),('unused',Path('unused'))],kind='ending')
+        self.assertEqual(result['times'],[]);self.assertEqual(len(result['trueEndingBadgeFrames']),2);self.assertEqual(read.call_count,2)
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(ocr,'game_anchor',return_value=False),patch.object(ocr,'numeric_time',side_effect=AssertionError('time OCR must not run')):
+                times,badges,_=ocr.recognize(self.portrait(root),'one',include_ending=True,skip_times=True)
+            self.assertEqual(times,[]);self.assertTrue(any(row.get('allThree') for row in badges))
+
+
 class TimeRefinementRegression(unittest.TestCase):
     def result(self, observations=None):
         return {'times': observations if observations is not None else [

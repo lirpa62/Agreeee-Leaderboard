@@ -66,6 +66,12 @@ function createStore(directory) {
   });
   return {
     get, list, change,
+    bestHall(channelId) {
+      return decode(db.prepare("SELECT * FROM entries WHERE channel_id=? AND kind='record' AND status='approved' ORDER BY json_extract(payload,'$.seconds'),id LIMIT 1").get(channelId));
+    },
+    hasTrueEnding(channelId) {
+      return Boolean(db.prepare("SELECT 1 FROM entries WHERE channel_id=? AND status='approved' AND (kind='ending' OR (kind='record' AND json_extract(payload,'$.hasTrueEndingBadge')=1)) LIMIT 1").get(channelId));
+    },
     bestSpeedrun(channelId,excludeId=0) {
       return decode(db.prepare("SELECT * FROM entries WHERE channel_id=? AND kind='speedrun' AND status='approved' AND id<>? ORDER BY COALESCE(json_extract(payload,'$.centiseconds'),json_extract(payload,'$.seconds')*100),id LIMIT 1").get(channelId,excludeId));
     },
@@ -76,7 +82,7 @@ function createStore(directory) {
       if((before?.entry_id ?? null)!==expected)return {error:'conflict'};
       const row=get(id),p=row?.payload;
       if(!row||row.status!=='approved'||(remove?before?.channel_id!==p.channelId:
-        kind==='main'?!p.hasClearBadge||p.kind==='shortcut':kind==='ending'?!p.hasTrueEndingBadge||p.kind==='shortcut':p.kind!=='speedrun'))return {error:'ineligible'};
+        kind==='main'?!p.hasClearBadge||['shortcut','ending'].includes(p.kind):kind==='ending'?!p.hasTrueEndingBadge||p.kind==='shortcut':p.kind!=='speedrun'))return {error:'ineligible'};
       const now=new Date().toISOString();
       if(remove)db.prepare('DELETE FROM first_achievements WHERE kind=?').run(kind);
       else db.prepare('INSERT INTO first_achievements(kind,channel_id,entry_id,created_at) VALUES(?,?,?,?) ON CONFLICT(kind) DO UPDATE SET channel_id=excluded.channel_id,entry_id=excluded.entry_id,created_at=excluded.created_at').run(kind,p.channelId,id,now);

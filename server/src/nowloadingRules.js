@@ -20,7 +20,14 @@ function vodLink(value) {
     (u.hostname==='youtu.be'&&/^\/[\w-]{11}\/?$/.test(u.pathname)));
   }catch{return false;}
 }
-function validate(body) {
+function validate(body,{baseRecord}={}) {
+  if(body.kind==='ending') {
+    const p=baseRecord?.payload;
+    if(!p||baseRecord.status!=='approved'||p.kind!=='record'||!p.hasClearBadge||p.channelId!==extractChannelId(body.channelUrl)||Number(body.baseEntryId)!==baseRecord.id)return {ok:false,errors:['진엔딩 배지 추가는 같은 채널의 승인된 명예의 전당 기록이 필요합니다.']};
+    if(body.hasTrueEndingBadge!==true)return {ok:false,errors:['진엔딩 배지 획득을 선택해 주세요.']};
+    const checked=validate({...body,kind:'record',gameTime:{hours:Math.floor(p.seconds/3600),minutes:Math.floor(p.seconds%3600/60),seconds:p.seconds%60},clearDate:p.clearDate,color:p.color,hasClearBadge:true,hasTrueEndingBadge:true,isRetry:p.isRetry,isCasual:false});
+    return checked.ok?{ok:true,value:{...checked.value,kind:'ending',baseEntryId:baseRecord.id,badgeOnly:true,isCasual:true,endingIsCasual:true}}:checked;
+  }
   const errors = [];
   const kind = body.kind,speedrun=kind==='speedrun';
   if (!['record', 'shortcut','speedrun'].includes(kind)) errors.push('명예의 전당·풍선컵·스피드런 중 선택해 주세요.');
@@ -65,6 +72,7 @@ function validate(body) {
     seconds, ...(speedrun?{centiseconds,vodStart,vodEnd}:{}), gameTime:formatTime(centiseconds,speedrun),
     clearDate, color: color || '#000080', clipUrl, badgeClipUrl, vodUrl,
     hasClearBadge: speedrun || body.hasClearBadge === true, hasTrueEndingBadge: !speedrun && body.hasTrueEndingBadge === true,
+    ...(body.hasTrueEndingBadge===true?{endingIsCasual:true}:{}),
     isShortcut: kind === 'shortcut', isRetry: !speedrun && body.isRetry === true, isCasual: false,
   } };
 }
@@ -81,6 +89,11 @@ function decide(payload, report) {
       : '영상 자동 판독을 완료하지 못해 관리자 확인을 기다립니다. 같은 클립으로 다시 자동 판독할 수 있습니다.');
     return {approved:false,needsBadgeClip:false,reasons};
   }
+  if(payload.kind==='ending'||payload.hasTrueEndingBadge){
+    const frames=new Set((report.trueEndingBadgeFrames || []).filter(row=>row.allThree===true).map(row=>row.frame));
+    if(frames.size<2)reasons.push('클립에서 ' +'로딩·본편·진엔딩 배지 3개를 함께 확인하지 못해 관리자 검토를 기다립니다. 배지 3개가 보이는 클립을 추가해 주세요.');
+    if(payload.kind==='ending')return {approved:reasons.length===0,needsBadgeClip:frames.size<2,reasons};
+  }
   const values = [...new Set((report.times || []).map(x => x.seconds))];
   const matched = (report.times || []).filter(x => x.seconds === payload.seconds);
   if (values.length !== 1 || new Set(matched.map(x=>x.frame)).size < 2) reasons.push('결과 화면의 로딩 시간을 여러 프레임에서 일치하게 확인하지 못했습니다.');
@@ -90,12 +103,16 @@ function decide(payload, report) {
     ? '클립에서 로딩 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 배지가 보이는 클립을 추가해 주세요.'
     : '클립에서 본편 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 클리어 배지가 보이는 클립을 추가해 주세요.');
   if (payload.isRetry) reasons.push('숏컷 이후 노풍선 재도전 여부는 관리자 확인이 필요합니다.');
-  if (payload.hasTrueEndingBadge) reasons.push('추가 엔딩 배지는 관리자 확인이 필요합니다.');
+  // Three visually matched badges replace the former unconditional manual-only rule.
+  if(payload.hasTrueEndingBadge&&new Set((report.trueEndingBadgeFrames || []).filter(row=>row.allThree===true).map(row=>row.frame)).size<2)return {approved:false,needsBadgeClip:true,reasons};
   return { approved: reasons.length === 0, needsBadgeClip, reasons };
 }
 function publicRecords(entries, firsts={}) {
+  const endings=new Map();
+  for(const row of entries)if(row.payload.kind==='ending'||(row.payload.kind==='record'&&row.payload.hasTrueEndingBadge))endings.set(row.payload.channelId,row.payload);
   const best = new Map();
   for (const row of entries) {
+    if(row.payload.kind==='ending')continue;
     const p = row.payload, key = `${p.channelId}:${p.kind}`;
     if (!best.has(key) || best.get(key).seconds > p.seconds) best.set(key, {
       id: row.id, name: p.streamerName, channelId: p.channelId, channelUrl: p.channelUrl,
@@ -108,12 +125,13 @@ function publicRecords(entries, firsts={}) {
     });
   }
   const runs=new Map([...best.values()].filter(p=>p.kind==='speedrun').map(p=>[p.channelId,p]));
-  return [...best.values()].map(p=>({...p,
+  return [...best.values()].map(p=>{const ending=p.kind==='record'?endings.get(p.channelId):null,hasEnding=p.hasTrueEndingBadge||Boolean(ending);return {...p,
+    hasTrueEndingBadge:hasEnding,...(ending?{endingClipUrl:ending.clipUrl,endingBadgeClipUrl:ending.badgeClipUrl,endingVodUrl:ending.vodUrl}:{}),
     firstClear:p.kind!=='shortcut'&&p.hasClearBadge&&firsts.main?.channelId===p.channelId,
-    firstEnding:p.kind!=='shortcut'&&p.hasTrueEndingBadge&&firsts.ending?.channelId===p.channelId,
+    firstEnding:p.kind!=='shortcut'&&hasEnding&&firsts.ending?.channelId===p.channelId,
     hasSpeedrun:runs.has(p.channelId),firstSpeedrun:runs.has(p.channelId)&&firsts.speedrun?.channelId===p.channelId,
     ...(runs.has(p.channelId)?{speedrunTime:runs.get(p.channelId).gameTime}:{}),
-  })).sort((a,b) => a.seconds - b.seconds || a.id - b.id);
+  };}).sort((a,b) => a.seconds - b.seconds || a.id - b.id);
 }
 function profileUrl(value) {
   try {const url=new URL(value);return url.protocol==='https:' && /(^|\.)pstatic\.net$/i.test(url.hostname) && !url.username && !url.password ? url.href : null;}

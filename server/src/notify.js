@@ -76,8 +76,8 @@ function safe(value, fallback = "—") {
 function nowloadingPayload(sub,{id,title,color,state,message}) {
   const fields=[
     {name:'스트리머',value:safe(sub.streamerName),inline:true},
-    {name:'리그',value:sub.kind==='speedrun'?'스피드런':sub.kind==='shortcut'?'풍선컵':'명예의 전당',inline:true},
-    {name:sub.kind==='speedrun'?'클리어 시간':'로딩에 쓴 시간',value:safe(sub.gameTime),inline:true},
+    {name:'리그',value:sub.kind==='ending'?'진엔딩 배지 추가':sub.kind==='speedrun'?'스피드런':sub.kind==='shortcut'?'풍선컵':'명예의 전당',inline:true},
+    {name:sub.kind==='ending'?'기존 로딩 기록 (유지)':sub.kind==='speedrun'?'클리어 시간':'로딩에 쓴 시간',value:safe(sub.gameTime),inline:true},
     {name:'클리어 날짜',value:safe(sub.clearDate),inline:true},
     {name:'처리 상태',value:state,inline:true},
     {name:'채널',value:safe(sub.channelUrl)},
@@ -96,7 +96,7 @@ function notifyNowloadingSubmission(sub, {id,status}={}) {
     title:review?'🔎 NowLoading 관리자 승인 필요':'NowLoading 기록 등록 요청',
     color:review?COLORS.warning:COLORS.info,
     state:review?'관리자 수동 승인 대기':'클립 자동 판독 대기',
-    message:review?(sub.kind==='speedrun'?'스피드런은 세이브 삭제·타이머·시작/종료 구간을 관리자에게 확인받습니다.':'다시보기만 제출되어 관리자 수동 확인을 기다립니다.'):null,
+    message:review?(sub.kind==='ending'?'기존 본편 기록에 진엔딩 배지만 추가하는 수동 검토입니다.':sub.kind==='speedrun'?'스피드런은 세이브 삭제·타이머·시작/종료 구간을 관리자에게 확인받습니다.':'다시보기만 제출되어 관리자 수동 확인을 기다립니다.'):null,
   }));
 }
 

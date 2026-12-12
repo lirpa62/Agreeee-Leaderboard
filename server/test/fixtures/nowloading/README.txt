@@ -10,3 +10,8 @@ The image matcher reference main-clear-clean.png uses a separate clean badge cro
 from edFg3CEJpz. The positive two-badge regression crop is from TDLHqXZXCY.
 Existing main-clear.png remains as a compatibility reference for hovered badges.
 Run from server/: python3 -m unittest discover -s test -p ocr_regression_test.py
+
+p1pcZudKzf: cropped game title bar and three menu badges in a portrait clip.
+The regression crop is from an earlier frame than the portrait matcher references.
+No captions, chat or broadcaster portraits are included. Portrait fallback still
+requires a blue game window and three specific badges in order in the same frame.

@@ -142,7 +142,7 @@ def numeric_time(image,label):
     if len(set(row['seconds'] for row in observations))!=1: return None
     return max(observations,key=lambda row:row['confidence'])
 
-def recognize(image, frame, *, inspect_badges=True):
+def game_anchor(image):
     with Image.open(image) as source:
         preview=source.convert('RGB').resize((160,source.height))
         band=[]
@@ -151,7 +151,7 @@ def recognize(image, frame, *, inspect_badges=True):
             if blue>80: band.append(y)
             elif len(band)>6: break
             elif band: band=[]
-        if len(band)<7: return [],[],[]
+        if len(band)<7: return False
         # The top edge is blue before title glyphs and most overlays begin.
         pixels=np.asarray(preview,dtype=np.int16)[band[0]:band[0]+min(4,len(band))]
         blue=(pixels[:,:,2]>pixels[:,:,0]+40)&(pixels[:,:,2]>pixels[:,:,1]+30)&(pixels[:,:,2]>80)
@@ -169,15 +169,21 @@ def recognize(image, frame, *, inspect_badges=True):
         # Read the original layout first; retry a smaller crop only when an overlay interferes.
         inset_box=(.06,max(0,band[0]-8)/source.height,.94,min(source.height,band[-1]+8)/source.height)
         title_boxes=list(dict.fromkeys((full_box,box,inset_box)))
-    anchor=any(game_title(lines(image,box,'eng',title=True)) for box in title_boxes)
+    return any(game_title(lines(image,box,'eng',title=True)) for box in title_boxes)
+
+def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_times=False):
+    anchor=game_anchor(image)
     times, badges, loading_badges = [], [], []
-    if not anchor:
+    visual=match_badges(image,include_ending=True) if inspect_badges and include_ending else {'loading':False,'mainClear':False}
+    if not anchor and not (include_ending and visual.get('windowAnchor') and visual.get('trueEnding')):
         return times, badges, loading_badges
-    visual=match_badges(image) if inspect_badges else {'loading':False,'mainClear':False}
+    if inspect_badges and not include_ending:visual=match_badges(image)
     if visual['loading']:
         loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence']})
     if visual['mainClear']:
         badges.append({'frame':frame,'text':'본편 클리어 배지','source':'image','confidence':visual['mainConfidence']})
+    if visual.get('trueEnding'):badges.append({'frame':frame,'text':'진엔딩 배지 3개','source':'image','confidence':visual['endingConfidence'],'allThree':True,'kind':'true-ending'})
+    if skip_times:return times,badges,loading_badges
     def fraction(box, bright):
         with Image.open(image) as source:
             w,h=source.size
@@ -220,16 +226,20 @@ def recognize(image, frame, *, inspect_badges=True):
     times=[max(times,key=lambda row:row['confidence'])] if len(values)==1 else []
     return times, badges, loading_badges
 
-def analyze_images(images, kind='record'):
+def analyze_images(images, kind='record', true_ending=False):
+    true_ending=true_ending or kind=='ending'
     result = {'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': [], 'frameCount': len(images)}
+    if true_ending:result['trueEndingBadgeFrames']=[]
     for frame, image in images:
-        required=result['loadingBadgeFrames' if kind=='shortcut' else 'clearBadgeFrames']
+        required=result['trueEndingBadgeFrames' if true_ending else 'loadingBadgeFrames' if kind=='shortcut' else 'clearBadgeFrames']
         # Keep reading time in every sampled frame, even after the league's badge is proven.
         inspect_badges=len({row['frame'] for row in required}) < 2
-        times, badges, loading_badges = recognize(image, frame, inspect_badges=inspect_badges)
+        times, badges, loading_badges = recognize(image, frame, inspect_badges=inspect_badges,include_ending=True,skip_times=kind=='ending') if true_ending else recognize(image, frame, inspect_badges=inspect_badges)
         result['times'].extend(times)
-        result['clearBadgeFrames'].extend(badges)
+        result['clearBadgeFrames'].extend(row for row in badges if row.get('kind')!='true-ending')
+        if true_ending:result['trueEndingBadgeFrames'].extend(row for row in badges if row.get('kind')=='true-ending')
         result['loadingBadgeFrames'].extend(loading_badges)
+        if kind=='ending' and len({row['frame'] for row in result['trueEndingBadgeFrames']})>=2:break
     return result
 
 def time_refinement_window(result, duration):
@@ -300,7 +310,7 @@ def refine_time(video, root, common, result, duration):
         # Optional refinement must not erase the original OCR report on a decoder timeout.
         result['timeRefinement'] = {'error': 'unavailable'}
 
-def analyze_video(video, kind='record'):
+def analyze_video(video, kind='record', true_ending=False):
     meta = json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','format=duration','-of','json',str(video)]))
     duration = float(meta['format']['duration'])
     if not 0 < duration <= 180:
@@ -308,27 +318,36 @@ def analyze_video(video, kind='record'):
     with tempfile.TemporaryDirectory(prefix='nowloading-frames-',dir=video.parent) as temporary:
         root = Path(temporary)
         common = ['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f','mov']
+        if kind=='ending':
+            # Select original source frames, never fps-generated duplicates. Very short
+            # clips get a smaller interval; inspect the final menu first.
+            interval=min(2,duration/3)
+            run(common+['-i',str(video),'-an','-vf',f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{interval})',scale=1600:-2",
+                '-fps_mode','vfr','-frames:v','90',str(root/'main-%04d.png')],timeout=60)
+            images=[(file.name,file) for file in sorted(root.glob('main-*.png'),reverse=True)]
+            result=analyze_images(images,kind,True);result['duration']=duration;return result
         run(common + ['-i',str(video),'-an','-vf','fps=1/2,scale=1600:-2','-frames:v','90',str(root/'main-%04d.png')], timeout=60)
         # Inspect the final seconds densely: badge tooltips can appear just before a clip ends.
         run(common + ['-sseof','-2','-i',str(video),'-an','-vf','fps=10,scale=1600:-2','-frames:v','20',str(root/'end-%04d.png')], timeout=30)
         images = [(file.name, file) for file in sorted(root.glob('*.png'))]
-        result = analyze_images(images, kind)
-        refine_time(video, root, common, result, duration)
+        result = analyze_images(images, kind,true_ending)
+        if kind!='ending':refine_time(video, root, common, result, duration)
         result['duration'] = duration
         return result
 
 if __name__ == '__main__':
     try:
         parser=argparse.ArgumentParser()
-        parser.add_argument('--kind',choices=('record','shortcut'),default='record')
+        parser.add_argument('--kind',choices=('record','shortcut','ending'),default='record')
         parser.add_argument('--images',action='store_true')
+        parser.add_argument('--true-ending',action='store_true')
         parser.add_argument('files',nargs='+')
         args=parser.parse_args()
         if args.images:
-            value = analyze_images([(str(i), Path(file)) for i,file in enumerate(args.files)],args.kind)
+            value = analyze_images([(str(i), Path(file)) for i,file in enumerate(args.files)],args.kind,args.true_ending)
         else:
             if len(args.files)!=1: raise ValueError('One local video is required')
-            value = analyze_video(Path(args.files[0]),args.kind)
+            value = analyze_video(Path(args.files[0]),args.kind,args.true_ending)
         print(json.dumps(value, ensure_ascii=False))
     except Exception as error:
         print(json.dumps({'error': type(error).__name__, 'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': []}))

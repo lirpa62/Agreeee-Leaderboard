@@ -43,10 +43,10 @@ class InspectionError extends Error {
   }
 }
 function workerOutput(stdout) {try{return JSON.parse(stdout);}catch{return null;}}
-async function inspectFile(file,{execute=execFile,kind='record'}={}) {
+async function inspectFile(file,{execute=execFile,kind='record',trueEnding=false}={}) {
   let stdout;
   try {
-    ({stdout}=await execute('nice',['-n','10','python3',path.join(__dirname,'nowloading_ocr.py'),'--kind',kind==='shortcut'?'shortcut':'record',file], {timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1',TMPDIR:path.dirname(file)}}));
+    ({stdout}=await execute('nice',['-n','10','python3',path.join(__dirname,'nowloading_ocr.py'),'--kind',['shortcut','ending'].includes(kind)?kind:'record',...(trueEnding?['--true-ending']:[]),file], {timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1',TMPDIR:path.dirname(file)}}));
   }catch(error){
     const output=workerOutput(error.stdout),workerError=/^[A-Za-z][A-Za-z0-9_]{0,60}$/.test(output?.error || '')?output.error:null;
     const timeout=error.code==='ETIMEDOUT'||(error.killed===true&&error.signal==='SIGTERM')||workerError==='TimeoutExpired';
@@ -58,7 +58,7 @@ async function inspectFile(file,{execute=execFile,kind='record'}={}) {
   return result;
 }
 async function verify(payload, chzzk) {
-  const report = {times:[],clearBadgeFrames:[],loadingBadgeFrames:[],channelId:null,followers:null};
+  const report = {times:[],clearBadgeFrames:[],loadingBadgeFrames:[],trueEndingBadgeFrames:[],channelId:null,followers:null};
   const clips = [...new Set([payload.clipUrl,payload.badgeClipUrl].filter(Boolean))];
   if (!clips.length) return {...report,manualOnly:true,automatic:false,...decide(payload,{manualOnly:true})};
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(),'nowloading-evidence-'));
@@ -74,11 +74,12 @@ async function verify(payload, chzzk) {
       report.channelId = source.channelId;
       const file = path.join(temporary,`${index}.mp4`);
       await download(source.url,file);
-      const result = await inspectFile(file,{kind:payload.kind});
+      const result = await inspectFile(file,{kind:payload.kind,trueEnding:payload.hasTrueEndingBadge===true});
       if (result.error) throw new Error('영상 OCR을 완료하지 못했습니다.');
       report.times.push(...result.times.map(x=>({...x,frame:`${id}:${x.frame}`})));
       report.clearBadgeFrames.push(...result.clearBadgeFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
       report.loadingBadgeFrames.push(...(result.loadingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
+      report.trueEndingBadgeFrames.push(...(result.trueEndingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
       await fs.unlink(file);
     }
   } catch(error) {
