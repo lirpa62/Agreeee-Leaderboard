@@ -6,21 +6,48 @@ const execFile = promisify(require('node:child_process').execFile);
 const { clipId, decide } = require('./nowloadingRules');
 const { compareNames } = require('./validate');
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-async function json(url) {
+function networkTimeout(error) {
+  return ['TimeoutError','AbortError'].includes(error.name) || ['ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'].includes(error.cause?.code || error.code) || [408,504].includes(error.status);
+}
+async function network(stage,operation,{wait=delay}={}) {
+  for(let attempt=1;attempt<=2;attempt++) {
+    try{return await operation(attempt);}
+    catch(error){
+      if(error instanceof InspectionError)throw error;
+      const timeout=networkTimeout(error),code=error.cause?.code || error.code;
+      const transient=timeout || ['ECONNRESET','ECONNREFUSED','EAI_AGAIN','ENETUNREACH','UND_ERR_SOCKET'].includes(code) || [429,500,502,503].includes(error.status);
+      if(transient&&attempt<2){await wait(500);continue;}
+      const details={stage,attempts:attempt};
+      if(Number.isInteger(error.status))details.status=error.status;
+      if(typeof code==='string'&&/^[A-Z][A-Z0-9_]{0,50}$/.test(code))details.networkCode=code;
+      throw new InspectionError(`CLIP_${stage.toUpperCase()}_${timeout?'TIMEOUT':'FAILED'}`,details);
+    }
+  }
+}
+async function discardBody(response){try{await response?.body?.cancel();}catch{}}
+async function checkedResponse(response) {
+  if(response.ok)return response;
+  await discardBody(response);
+  throw Object.assign(new Error('Upstream clip request failed'),{status:response.status});
+}
+
+async function json(url,{fetchImpl=globalThis.fetch,wait=delay,timeoutMs=15000}={}) {
   const headers={'User-Agent':UA,'Accept':'application/json'};
   if (new URL(url).hostname === 'creatorhub-api.naver.com') Object.assign(headers,{'Origin':'https://m.naver.com','Referer':'https://m.naver.com/'});
-  const response = await fetch(url, { headers, signal:AbortSignal.timeout(15000), redirect:'error' });
-  if (!response.ok) throw new Error('공개 영상 정보를 조회하지 못했습니다.');
-  const text = await response.text();
-  if (text.length > 5*1024*1024) throw new Error('영상 정보가 너무 큽니다.');
-  return JSON.parse(text);
+  return network('metadata',async()=>{
+    const response=await checkedResponse(await fetchImpl(url,{headers,signal:AbortSignal.timeout(timeoutMs),redirect:'error'}));
+    const text=await response.text();
+    if(text.length>5*1024*1024)throw new Error('영상 정보가 너무 큽니다.');
+    return JSON.parse(text);
+  },{wait});
 }
-async function mediaInfo(id) {
-  const meta = (await json(`https://api.chzzk.naver.com/service/v1/clips/${id}/detail?optionalProperties=OWNER_CHANNEL`)).content;
+async function mediaInfo(id,options={}) {
+  const meta = (await json(`https://api.chzzk.naver.com/service/v1/clips/${id}/detail?optionalProperties=OWNER_CHANNEL`,options)).content;
   if (!meta?.videoId || !meta.optionalProperty?.ownerChannel?.channelId || !meta.duration || meta.duration > 180) throw new Error('자동 판독 가능한 3분 이내 공개 클립이 아닙니다.');
   const query = new URLSearchParams({ userInteraction:'true',seedType:'PERSONAL',serviceType:'CHZZK',seedMediaId:meta.videoId,mediaType:'SHORT_FORM',panelType:'sdk_chzzk',referer:`https://chzzk.naver.com/clips/${id}`,recType:'CHZZK',recId:JSON.stringify({seedClipUID:id,fromType:'GLOBAL',listType:'RECOMMEND'}),enableReverse:'false',adAllowed:'true',clickNsc:'chzzk_url_clip',clickArea:'clip_item',deviceType:'html5_mo',profileOverride:'false' });
-  const content = (await json(`https://creatorhub-api.naver.com/api/v9.0/clipviewer/card?${query}`)).body?.card?.content;
+  const content = (await json(`https://creatorhub-api.naver.com/api/v9.0/clipviewer/card?${query}`,options)).body?.card?.content;
   if (content?.mediaId !== meta.videoId) throw new Error('영상 식별자가 일치하지 않습니다.');
   const sets = content.vod?.playback?.MPD?.[0]?.Period?.[0]?.AdaptationSet || [];
   const candidates = sets.flatMap(set => set.Representation || []).filter(r => /^PD_/.test(r['@id']) && Number(r['@height']) >= 720).sort((a,b)=> Number(a['@height'])-Number(b['@height']));
@@ -28,17 +55,43 @@ async function mediaInfo(id) {
   if (url.protocol !== 'https:' || !/(^|\.)pstatic\.net$/.test(url.hostname) || !url.pathname.endsWith('.mp4') || url.username || url.password || url.port) throw new Error('허용된 영상 원본을 찾지 못했습니다.');
   return {url:url.href, channelId:meta.optionalProperty.ownerChannel.channelId, duration:meta.duration};
 }
-async function download(url, target) {
-  const response = await fetch(url, {headers:{'User-Agent':UA},signal:AbortSignal.timeout(60000),redirect:'error'});
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > 150*1024*1024) throw new Error('영상 크기 또는 다운로드 상태를 확인해 주세요.');
-  const output = await fs.open(target,'wx',0o600);
-  let size=0;
-  try { for await(const chunk of response.body) {size+=chunk.length;if(size>150*1024*1024) throw new Error('자동 판독 영상 크기 한도를 초과했습니다.'); await output.write(chunk);} }
-  finally {await output.close();}
+async function download(url,target,{fetchImpl=globalThis.fetch,wait=delay,timeoutMs=90000}={}) {
+  return network('download',async attempt=>{
+    let output,response,complete=false;
+    try {
+      response=await checkedResponse(await fetchImpl(url,{headers:{'User-Agent':UA},signal:AbortSignal.timeout(timeoutMs),redirect:'error'}));
+      if(!response.body)throw new Error('영상 응답이 비어 있습니다.');
+      if(Number(response.headers.get('content-length'))>150*1024*1024){
+        throw new InspectionError('CLIP_TOO_LARGE',{stage:'download',attempts:attempt});
+      }
+      output=await fs.open(target,'wx',0o600);
+      let size=0;
+      for await(const chunk of response.body){
+        size+=chunk.length;
+        if(size>150*1024*1024)throw new InspectionError('CLIP_TOO_LARGE',{stage:'download',attempts:attempt});
+        await output.write(chunk);
+      }
+      complete=true;
+      return {bytes:size,attempts:attempt};
+    }finally{
+      // A retry starts from an empty file; never append to a truncated video or
+      // delete a pre-existing target that this attempt did not create.
+      if(!complete)await discardBody(response);
+      if(output){try{await output.close();}finally{if(!complete)await fs.rm(target,{force:true});}}
+    }
+  },{wait});
 }
 class InspectionError extends Error {
   constructor(code, details={}) {
-    super(code==='OCR_TIMEOUT'?'영상 자동 판독 제한 시간을 초과했습니다.':'영상 분석 도구 실행을 완료하지 못했습니다.');
+    const messages={
+      OCR_TIMEOUT:'영상 자동 판독 제한 시간을 초과했습니다.',
+      CLIP_METADATA_TIMEOUT:'클립 정보 조회 제한 시간을 초과했습니다.',
+      CLIP_METADATA_FAILED:'클립 정보를 가져오지 못했습니다.',
+      CLIP_DOWNLOAD_TIMEOUT:'클립 다운로드 제한 시간을 초과했습니다.',
+      CLIP_DOWNLOAD_FAILED:'클립을 내려받지 못했습니다.',
+      CLIP_TOO_LARGE:'자동 판독 영상 크기 한도(150MiB)를 초과했습니다.',
+    };
+    super(messages[code] || '영상 분석 도구 실행을 완료하지 못했습니다.');
     this.code=code;this.details=details;
   }
 }
@@ -66,12 +119,14 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
   const clips = [...new Set((endingOnly?[payload.badgeClipUrl,payload.clipUrl]:[payload.clipUrl,payload.badgeClipUrl]).filter(Boolean))];
   if (!clips.length) return {...report,manualOnly:true,automatic:false,...decide(payload,{manualOnly:true})};
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(),'nowloading-evidence-'));
+  let activeClipId;
   try {
     const channel = await chzzk.getChannelById(payload.channelId, {fresh:true});
     report.followers = channel?.followerCount ?? null;
     report.channelImageUrl = channel?.channelImageUrl || null;
     report.nameMatch = compareNames(payload.streamerName,channel?.channelName).match === 'same';
     const sourceFor=async id=>{
+      activeClipId=id;
       const source=await resolveClip(id);
       if(source.channelId!==payload.channelId)throw new Error('증빙이 제출한 스트리머의 채널과 다릅니다.');
       report.channelId=source.channelId;
@@ -84,6 +139,7 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
     const failures=[];
     for (let index=0;index<clips.length;index++) {
       const id = clipId(clips[index]);
+      activeClipId=id;
       const source = endingOnly?sources[index]:await sourceFor(id);
       const file = path.join(temporary,`${index}.mp4`);
       try {
@@ -96,7 +152,7 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
         report.trueEndingBadgeFrames.push(...(result.trueEndingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
       }catch(error){
         if(!endingOnly)throw error;
-        failures.push(error);
+        failures.push(error instanceof InspectionError?new InspectionError(error.code,{...error.details,clipId:id}):error);
         (report.clipErrors ||= []).push({clipId:id,code:error instanceof InspectionError?error.code:'EVIDENCE_UNAVAILABLE'});
       }finally{await fs.rm(file,{force:true});}
       // Ending updates need badges only. A timeout in another owned clip does
@@ -106,10 +162,10 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
     if(endingOnly&&!endingProven(report)&&failures.length)throw failures[0];
   } catch(error) {
     report.error=error.message;
-    if(error instanceof InspectionError){report.errorCode=error.code;report.errorDetails=error.details;}
+    if(error instanceof InspectionError){report.errorCode=error.code;report.errorDetails={...error.details,clipId:error.details.clipId || activeClipId};}
   }
   finally {await fs.rm(temporary,{recursive:true,force:true});}
   const decision = decide(payload,report);
   return {...report,...decision,automatic:decision.approved};
 }
-module.exports = { verify, inspectFile, mediaInfo };
+module.exports = { verify, inspectFile, mediaInfo, download };

@@ -83,9 +83,15 @@ function decide(payload, report) {
   if (!Number.isFinite(report.followers) || report.followers < 3000) reasons.push('현재 팔로워 3,000명 이상 조건을 확인하지 못했습니다.');
   if (report.nameMatch !== true) reasons.push('입력한 이름과 실제 채널명이 일치하는지 관리자 확인이 필요합니다.');
   if (report.error) {
-    reasons.push(report.errorCode==='OCR_TIMEOUT'
-      ? '자동 판독 제한 시간을 초과해 관리자 확인을 기다립니다. 같은 클립으로 다시 자동 판독할 수 있습니다.'
-      : '영상 자동 판독을 완료하지 못해 관리자 확인을 기다립니다. 같은 클립으로 다시 자동 판독할 수 있습니다.');
+    const failures={
+      OCR_TIMEOUT:'자동 판독 제한 시간을 초과해',
+      CLIP_METADATA_TIMEOUT:'클립 정보 조회 시간이 초과되어',
+      CLIP_METADATA_FAILED:'클립 정보를 가져오지 못해',
+      CLIP_DOWNLOAD_TIMEOUT:'클립 다운로드 시간이 초과되어',
+      CLIP_DOWNLOAD_FAILED:'클립을 내려받지 못해',
+      CLIP_TOO_LARGE:'클립이 자동 판독 크기 한도(150MiB)를 초과해',
+    };
+    reasons.push(`${failures[report.errorCode] || '영상 자동 판독을 완료하지 못해'} 관리자 확인을 기다립니다. 같은 클립으로 다시 자동 판독할 수 있습니다.`);
     return {approved:false,needsBadgeClip:false,reasons};
   }
   if(payload.kind==='ending'||payload.hasTrueEndingBadge){

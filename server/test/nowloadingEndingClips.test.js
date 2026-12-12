@@ -22,7 +22,7 @@ test('ending continues after badge clip timeout and approves independently confi
  const {report,calls}=await run(payload(),{outputs:{[badge]:timeout,[primary]:proven()}});assert.deepEqual(calls.inspections,[badge,primary]);assert.equal(report.approved,true);assert.equal(report.error,undefined);assert.deepEqual(report.clipErrors,[{clipId:badge,code:'OCR_TIMEOUT'}]);
 });
 test('ending tries both clips and retains safe timeout when neither proves three badges',async()=>{
- const {report,calls}=await run(payload(),{outputs:{[badge]:timeout,[primary]:result()}});assert.deepEqual(calls.inspections,[badge,primary]);assert.equal(report.approved,false);assert.equal(report.errorCode,'OCR_TIMEOUT');assert.equal(report.needsBadgeClip,false);assert.doesNotMatch(JSON.stringify(report),/internal command|\/tmp\//);
+ const {report,calls}=await run(payload(),{outputs:{[badge]:timeout,[primary]:result()}});assert.deepEqual(calls.inspections,[badge,primary]);assert.equal(report.approved,false);assert.equal(report.errorCode,'OCR_TIMEOUT');assert.equal(report.errorDetails.clipId,badge);assert.equal(report.needsBadgeClip,false);assert.doesNotMatch(JSON.stringify(report),/internal command|\/tmp\//);
 });
 test('ending rejects unrelated or unresolved primary even with a valid badge clip',async()=>{
  for(const options of [{owners:{[primary]:'other'}},{resolveError:primary}]){
