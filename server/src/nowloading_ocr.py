@@ -16,7 +16,8 @@ from pathlib import Path
 from PIL import Image, ImageOps
 import numpy as np
 from nowloading_badges import match_badges
-from nowloading_desktop import match_desktop
+from nowloading_desktop import match_desktop, result_layout
+import nowloading_logos as logos
 
 os.environ['OMP_THREAD_LIMIT'] = '1'
 
@@ -182,7 +183,7 @@ def game_anchor(image, context=None):
             return True
     return False
 
-def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_times=False, title_context=None, neighboring_titles=None):
+def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_times=False, title_context=None, neighboring_titles=None, credit_logos=None):
     times, badges, loading_badges = [], [], []
     visual=match_badges(image,include_ending=True) if inspect_badges and include_ending else {'loading':False,'mainClear':False}
     # Badge-only updates never need text from result/title screens. Reject a
@@ -191,7 +192,10 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
     if skip_times and not visual.get('trueEnding'):return times,badges,loading_badges
     # Only the video analyzer supplies a bounded, independently verified title pair.
     # Recovery reads time only; it cannot establish badges from an obscured title.
-    if neighboring_titles or (skip_times and visual.get('windowAnchor')):
+    if credit_logos:
+        inspect_badges=False
+        visual={'loading':False,'mainClear':False}
+    if neighboring_titles or credit_logos or (skip_times and visual.get('windowAnchor')):
         anchor=True
     else:
         anchor=game_anchor(image,title_context) if title_context is not None else game_anchor(image)
@@ -221,13 +225,13 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
     time_screen=fraction(time_box,False)>.35
     time_rows=lines(image,time_box) if time_screen else []
     rows=list(time_rows)
-    if not desktop and not visual['mainClear'] and (inspect_badges or time_screen) and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
+    if not (desktop or credit_logos) and not visual['mainClear'] and (inspect_badges or time_screen) and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
     has_label=any('쓴시간' in normalized(r['text']) for r in rows)
     has_time=any(re.fullmatch(r'\s*\d{1,3}\s*[:：]\s*\d{2}\s*[:：]\s*\d{2}\s*',r['text']) and r['confidence']>=75 for r in rows)
     has_badge_title=any('finaltalesques' in normalized(r['text']) for r in rows)
     has_clear=any('클리어' in normalized(r['text']) for r in rows)
     # Retry only promising frames with the full layout when sparse crops lose words.
-    if not desktop and ((has_label and not has_time) or (time_screen and has_time and not has_label) or (inspect_badges and has_badge_title and not has_clear)):
+    if not (desktop or credit_logos) and ((has_label and not has_time) or (time_screen and has_time and not has_label) or (inspect_badges and has_badge_title and not has_clear)):
         rows.extend(lines(image))
     # Sparse OCR may split the English title and Korean word into adjacent blocks.
     for prefix in list(rows):
@@ -246,11 +250,12 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         if key in seen_labels: continue
         seen_labels.add(key)
         if not .35<=label['x']<=.78: continue
-        if desktop and (not time_screen or label['confidence']<70 or '쓴시간' not in normalized(label['text'])):continue
+        if (desktop or credit_logos) and (not time_screen or label['confidence']<70 or '쓴시간' not in normalized(label['text'])):continue
         candidate=numeric_time(image,label)
         if candidate:
             if neighboring_titles:candidate={**candidate,'anchorSource':'neighboring-game-titles','anchorFrames':neighboring_titles}
             if desktop:candidate={**candidate,'anchorSource':'desktop-icons','anchorConfidence':desktop['confidence']}
+            if credit_logos:candidate={**candidate,'anchorSource':'credits-logo','logoKind':credit_logos[0]['kind'],'anchorFrames':[row['frame'] for row in credit_logos]}
             times.append({'frame':frame,**candidate})
     # Several OCR crops can see the same line. One frame is still only one observation.
     values={row['seconds'] for row in times}
@@ -321,6 +326,92 @@ def recover_obscured_times(images, contexts, result):
         result['frameCount']+=inspected
         result['timeAnchorRecovery']={'inspectedFrames':inspected,'source':'neighboring-game-titles'}
 
+def coarse_index(frame):
+    match=re.fullmatch(r'main-(\d{4})\.png',frame)
+    return int(match[1]) if match else None
+
+def same_window(first, second):
+    a,b=first.get('window'),second.get('window')
+    return bool(a and b and a[:2]==b[:2] and all(abs(x-y)<=4 for x,y in zip(a[2:],b[2:]))
+        and first.get('rightEdge') is not None and second.get('rightEdge') is not None
+        and abs(first['rightEdge']-second['rightEdge'])<=1)
+
+def connected_credit_window(index, target, contexts):
+    # Every coarse frame along the path must retain the same game window.
+    if abs(index-target)>15:return False
+    reference=contexts.get(f'main-{target:04}.png',{})
+    return all(same_window(reference,contexts.get(f'main-{i:04}.png',{})) for i in range(min(index,target),max(index,target)+1))
+
+def detect_credit_logo(image, budget, kind=None):
+    preview=logos.preview(image)
+    if kind!='wordmark' and budget['color']<(28 if kind=='color' else 24):
+        budget['color']+=1
+        hit=logos.color_logo(preview)
+        if hit:return {key:value for key,value in hit.items() if key!='error'}
+    if kind!='color':
+        for box in logos.wordmark_boxes(preview):
+            if budget['ocr']>=(16 if kind=='wordmark' else 12):return None
+            budget['ocr']+=1
+            rows=lines(image,box,'eng',title=True)
+            if any(normalized(row['text'])=='finaltalesquest' and row['confidence']>=85 for row in rows):
+                return {'kind':'wordmark','confidence':round(max(row['confidence'] for row in rows if normalized(row['text'])=='finaltalesquest'),1)}
+    return None
+
+def recover_credit_times(images, contexts, result, refiner=None):
+    # A fallback only: successful records and conflicts incur no logo work.
+    if len({row['seconds'] for row in result['times']})>1 or len({row['frame'] for row in result['times']})>=2:return
+    candidates=[]
+    for frame,image in images:
+        index=coarse_index(frame)
+        if index is None or not contexts.get(frame,{}).get('window'):continue
+        pixels=np.asarray(logos.preview(image))
+        area=pixels[int(len(pixels)*.12):int(len(pixels)*.98),int(pixels.shape[1]*.35):int(pixels.shape[1]*.95)]
+        # result_layout uses a minimum six-pixel text height at width 1280.
+        with Image.open(image) as source:
+            result_pixels=np.asarray(source.convert('RGB').resize((1280,round(source.height*1280/source.width))))
+        if np.all(area<45,axis=2).mean()>.35 and result_layout(result_pixels):candidates.append((frame,image,index))
+    # Do not inspect a partial set that could hide a later contradictory time.
+    if not candidates or len(candidates)>12:return
+    budget={'ocr':0,'color':0};found=[];seen=set()
+    for frame,image in images:
+        index=coarse_index(frame)
+        if index is None or not any(connected_credit_window(index,target,contexts) for _,_,target in candidates):continue
+        hit=detect_credit_logo(image,budget)
+        if not hit:continue
+        signature=frame_signature(image)
+        if signature is None or signature in seen:continue
+        seen.add(signature);found.append({**hit,'frame':frame,'index':index,'signature':signature})
+    # A brief credit card can fall between two coarse samples. Confirm it with
+    # original decoded neighbors, never duplicated fps output or the submitted time.
+    if refiner:
+        for hit in list(found):
+            if any(other['kind']==hit['kind'] and other is not hit for other in found):continue
+            for frame,image in refiner(hit):
+                signature=frame_signature(image)
+                if signature is None or signature in seen:continue
+                detected=detect_credit_logo(image,budget,hit['kind'])
+                if not detected:continue
+                context={};game_anchor(image,context)
+                if not same_window(context,contexts[hit['frame']]):continue
+                seen.add(signature);found.append({**detected,'frame':frame,'index':hit['index'],'signature':signature})
+                break
+    inspected=0;existing={(row['frame'],row['seconds']) for row in result['times']}
+    for frame,image,target in candidates:
+        pair=None
+        for kind in ('wordmark','color'):
+            matches=[hit for hit in found if hit['kind']==kind and connected_credit_window(hit['index'],target,contexts)]
+            if len(matches)>=2:pair=matches[:2];break
+        if not pair:continue
+        times,_,_=recognize(image,frame,inspect_badges=False,credit_logos=pair)
+        inspected+=1
+        for row in times:
+            if (row['frame'],row['seconds']) not in existing:
+                result['times'].append(row);existing.add((row['frame'],row['seconds']))
+    if found:
+        result['creditLogoFrames']=[{key:value for key,value in hit.items() if key not in ('signature','index')} for hit in found]
+        result['creditLogoRecovery']={'inspectedFrames':inspected,'wordmarkReads':budget['ocr'],'colorSearches':budget['color']}
+        result['frameCount']+=inspected
+
 def time_refinement_window(result, duration):
     """Only inspect a narrow neighborhood after one independently recognized result."""
     observations = result['times']
@@ -389,6 +480,16 @@ def refine_time(video, root, common, result, duration):
         # Optional refinement must not erase the original OCR report on a decoder timeout.
         result['timeRefinement'] = {'error': 'unavailable'}
 
+def refine_credit_logo(video, root, common, hit):
+    start=max(0,(hit['index']-1)*2-.4)
+    pattern=f"credit-{hit['index']:04}-"
+    try:
+        run(common+['-ss',str(start),'-i',str(video),'-t','0.8','-an','-vf',
+            "select='isnan(prev_selected_t)+gte(t-prev_selected_t,0.2)',scale=1600:-2",
+            '-fps_mode','vfr','-frames:v','4',str(root/(pattern+'%04d.png'))],timeout=20)
+        return [(file.name,file) for file in sorted(root.glob(pattern+'*.png'))]
+    except (OSError,subprocess.SubprocessError,ValueError):return []
+
 def analyze_video(video, kind='record', true_ending=False):
     meta = json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','format=duration','-of','json',str(video)]))
     duration = float(meta['format']['duration'])
@@ -412,6 +513,7 @@ def analyze_video(video, kind='record', true_ending=False):
         contexts={}
         result = analyze_images(images, kind,true_ending,title_contexts=contexts)
         recover_obscured_times(images,contexts,result)
+        recover_credit_times(images,contexts,result,refiner=lambda hit:refine_credit_logo(video,root,common,hit))
         if kind!='ending':refine_time(video, root, common, result, duration)
         result['duration'] = duration
         return result

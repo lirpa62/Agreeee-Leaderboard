@@ -546,4 +546,138 @@ class BadgeWorkBudgetRegression(unittest.TestCase):
                 times,_,_=ocr.recognize(image,'time',inspect_badges=False)
             self.assertEqual([row['seconds'] for row in times],[20914]);self.assertEqual(len(full_reads),1)
 
+class CreditLogoRegression(unittest.TestCase):
+    def logo_frame(self,root,kind):
+        file=OCRRegression().frame(root,title=False)
+        with Image.open(file) as source:
+            image=source.copy()
+        with Image.open(FIXTURES/f'credit-{kind}.png') as crop:
+            image.paste(crop,(510,425) if kind=='wordmark' else (285,300))
+        image.save(file);return file
+
+    def test_color_logo_matches_real_independent_clip_but_not_rearranged_logo(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.logo_frame(root,'color')
+            self.assertEqual(ocr.detect_credit_logo(image,{'ocr':0,'color':0},'color')['kind'],'color')
+            with Image.open(image) as source:
+                altered=source.copy();crop=altered.crop((285,300,1320,565))
+                altered.paste(crop.transpose(Image.Transpose.FLIP_LEFT_RIGHT),(285,300));altered.save(image)
+            self.assertIsNone(ocr.detect_credit_logo(image,{'ocr':0,'color':0},'color'))
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for credit wordmark OCR')
+    def test_wordmark_requires_complete_title_in_body(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.logo_frame(root,'wordmark')
+            hit=ocr.detect_credit_logo(image,{'ocr':0,'color':0},'wordmark')
+            self.assertEqual(hit['kind'],'wordmark');self.assertGreaterEqual(hit['confidence'],85)
+            image=OCRRegression().frame(root,title=True)
+            self.assertIsNone(ocr.detect_credit_logo(image,{'ocr':0,'color':0},'wordmark'))
+
+    def test_wordmark_rejects_partial_low_confidence_and_unrelated_names(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.logo_frame(root,'wordmark')
+            for text,confidence in [('TALES QUEST',95),('FINAL TALES QUEST',60),('OTHER GAME TITLE',99)]:
+                with self.subTest(text=text),patch.object(ocr,'lines',return_value=[{'text':text,'confidence':confidence}]):
+                    self.assertIsNone(ocr.detect_credit_logo(image,{'ocr':0,'color':0},'wordmark'))
+
+    def context(self):
+        return {'window':(1600,900,35,72),'rightEdge':148}
+
+    def recovery(self,root,*,one=False,duplicate=False,broken=False,distant=False,mixed=False,conflict=False):
+        path=OCRRegression().frame(root,time='time-54834.png',title=False)
+        result_path=Path(root)/'result.png';shutil.copyfile(path,result_path)
+        path=OCRRegression().frame(root,title=False)
+        logo_path=Path(root)/'logo.png';shutil.copyfile(path,logo_path)
+        contexts={f'main-{i:04}.png':self.context() for i in range(1,23)}
+        if broken:contexts['main-0009.png']={}
+        targets=(21,22) if distant else (11,12)
+        images=[(f'main-{i:04}.png',logo_path if i<3 else result_path) for i in (1,2,*targets)]
+        hits=[{'kind':'wordmark','confidence':95}]
+        hits.append(None if one else {'kind':'color' if mixed else 'wordmark','confidence':95})
+        result={'times':[],'frameCount':4}
+        def detect(image,*args):return hits.pop(0) if image==logo_path else None
+        def read(image,frame,**options):
+            seconds=20915 if conflict and frame.endswith('0012.png') else 20914
+            return ([{'frame':frame,'seconds':seconds}],[],[])
+        with patch.object(ocr,'detect_credit_logo',side_effect=detect),patch.object(ocr,'frame_signature',side_effect=[b'a',b'a' if duplicate else b'b']),patch.object(ocr,'recognize',side_effect=read):
+            ocr.recover_credit_times(images,contexts,result)
+        return result
+
+    def test_two_distinct_same_kind_logos_recover_all_nearby_result_frames(self):
+        with tempfile.TemporaryDirectory() as root:
+            result=self.recovery(root)
+            self.assertEqual([row['seconds'] for row in result['times']],[20914,20914])
+            self.assertEqual(result['creditLogoRecovery']['inspectedFrames'],2)
+
+    def test_single_duplicate_mixed_distant_or_disconnected_logos_never_recover(self):
+        with tempfile.TemporaryDirectory() as root:
+            for option in ('one','duplicate','mixed','distant','broken'):
+                with self.subTest(option=option):self.assertEqual(self.recovery(root,**{option:True})['times'],[])
+
+    def test_later_conflicting_result_is_not_hidden(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual({row['seconds'] for row in self.recovery(root,conflict=True)['times']},{20914,20915})
+
+    def test_success_or_existing_conflict_skips_all_logo_work(self):
+        for times in ([{'frame':'a','seconds':1},{'frame':'b','seconds':1}],[{'frame':'a','seconds':1},{'frame':'b','seconds':2}]):
+            result={'times':times,'frameCount':2}
+            with patch.object(ocr.logos,'preview',side_effect=AssertionError('unnecessary work')):
+                ocr.recover_credit_times([('main-0001.png',Path('unused'))],{},result)
+            self.assertNotIn('creditLogoRecovery',result)
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for recovered result time OCR')
+    def test_logo_fallback_reads_real_time_but_never_establishes_badges(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=OCRRegression().frame(root,time='time-54834.png',badge='badges-two.png',title=False)
+            pair=[{'frame':name,'kind':'wordmark'} for name in ('a','b')]
+            with patch.object(ocr,'game_anchor',side_effect=AssertionError('trusted bounded logo pair')),patch.object(ocr,'match_badges',side_effect=AssertionError('logos cannot prove badges')):
+                times,clear,loading=ocr.recognize(image,'result',inspect_badges=False,credit_logos=pair)
+            self.assertEqual([row['seconds'] for row in times],[20914]);self.assertEqual((clear,loading),([],[]))
+            self.assertEqual(times[0]['anchorSource'],'credits-logo');self.assertEqual(times[0]['anchorFrames'],['a','b'])
+
+    def test_refinement_requires_distinct_decoded_pixels_and_matching_window(self):
+        with tempfile.TemporaryDirectory() as root:
+            result_path=Path(root)/'time.png'
+            shutil.copyfile(OCRRegression().frame(root,time='time-54834.png',title=False),result_path)
+            logo=Path(root)/'logo.png';shutil.copyfile(OCRRegression().frame(root,title=False),logo)
+            extra=Path(root)/'extra.png';shutil.copyfile(logo,extra)
+            images=[('main-0001.png',logo),('main-0011.png',result_path)]
+            contexts={f'main-{i:04}.png':self.context() for i in range(1,12)}
+            hit={'kind':'wordmark','confidence':95}
+            def detect(image,*args):return hit if image!=result_path else None
+            def anchor(image,context):context.update(self.context());return False
+            for signature,valid in ((b'a',False),(b'b',True)):
+                result={'times':[],'frameCount':2}
+                with patch.object(ocr,'detect_credit_logo',side_effect=detect),patch.object(ocr,'frame_signature',side_effect=[b'a',signature]),patch.object(ocr,'game_anchor',side_effect=anchor),patch.object(ocr,'recognize',return_value=([{'frame':'main-0011.png','seconds':20914}],[],[])):
+                    ocr.recover_credit_times(images,contexts,result,refiner=lambda hit:[('credit-0001-0001.png',extra)])
+                self.assertEqual(bool(result['times']),valid)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg required for credit original-frame extraction')
+    def test_credit_refinement_decodes_the_actual_coarse_bucket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);video=root/'logo.mp4'
+            ocr.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-loop','1','-framerate','10',
+                '-i',str(FIXTURES/'credit-wordmark.png'),'-t','1','-vf','scale=640:180',
+                '-c:v','libx264','-crf','0','-pix_fmt','yuv420p',str(video)],timeout=30)
+            common=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f','mov']
+            frames=ocr.refine_credit_logo(video,root,common,{'index':1})
+            self.assertGreaterEqual(len(frames),2);self.assertLessEqual(len(frames),4)
+            # A static video still cannot turn identical decoded pixels into two proofs.
+            self.assertEqual(len({ocr.frame_signature(path) for _,path in frames}),1)
+
+    def test_too_many_result_candidates_are_not_partially_approved(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=OCRRegression().frame(root,time='time-54834.png',title=False)
+            images=[(f'main-{i:04}.png',path) for i in range(1,14)]
+            contexts={name:self.context() for name,_ in images};result={'times':[],'frameCount':13}
+            with patch.object(ocr,'detect_credit_logo',side_effect=AssertionError('partial scan forbidden')):
+                ocr.recover_credit_times(images,contexts,result)
+            self.assertEqual(result['times'],[])
+
+    def test_layout_requires_same_dimensions_title_band_and_right_edge(self):
+        first=self.context()
+        for change in ({'window':(1600,900,45,82)},{'window':(1280,720,35,72)},{'rightEdge':140},{}):
+            other={**first,**change} if change else {}
+            self.assertFalse(ocr.same_window(first,other))
+
 if __name__=='__main__': unittest.main()
