@@ -11,8 +11,9 @@ const endingBody=(extra={})=>body({kind:'ending',baseEntryId:1,hasTrueEndingBadg
 const ending=()=>validate(endingBody(),{baseRecord:base}).value;
 const proof=(extra={})=>({channelId,followers:3000,nameMatch:true,times:[],trueEndingBadgeFrames:[{frame:'clip:1',allThree:true},{frame:'clip:2',allThree:true}],...extra});
 function temporary(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ending-test-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;}
-test('badge-only validation inherits trusted classic record and permits casual ending only',()=>{
- const r=validate(endingBody(),{baseRecord:base});assert.equal(r.ok,true);assert.equal(r.value.kind,'ending');assert.equal(r.value.seconds,main.seconds);assert.equal(r.value.clearDate,main.clearDate);assert.equal(r.value.color,main.color);assert.equal(r.value.isCasual,true);assert.equal(r.value.endingIsCasual,true);
+test('badge-only validation inherits trusted classic record and accepts ending in either mode',()=>{
+ const r=validate(endingBody(),{baseRecord:base});assert.equal(r.ok,true);assert.equal(r.value.kind,'ending');assert.equal(r.value.seconds,main.seconds);assert.equal(r.value.clearDate,main.clearDate);assert.equal(r.value.color,main.color);assert.equal(r.value.isCasual,null);assert.equal(r.value.endingIsCasual,undefined);
+ for(const isCasual of [false,true]){const mode=validate(endingBody({isCasual}),{baseRecord:base});assert.equal(mode.ok,true);assert.equal(mode.value.seconds,main.seconds);assert.equal(mode.value.isCasual,null);}
  for(const source of [undefined,{...base,status:'rejected'},{...base,payload:{...main,kind:'shortcut'}},{...base,payload:{...main,channelId:'b'.repeat(32)}}])assert.equal(validate(endingBody(),{baseRecord:source}).ok,false);
  assert.equal(validate(endingBody({baseEntryId:2}),{baseRecord:base}).ok,false);assert.equal(validate(endingBody({hasTrueEndingBadge:false}),{baseRecord:base}).ok,false);
  assert.equal(validate(body({isCasual:true,hasTrueEndingBadge:true})).ok,false);

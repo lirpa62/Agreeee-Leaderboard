@@ -26,7 +26,7 @@ function validate(body,{baseRecord}={}) {
     if(!p||baseRecord.status!=='approved'||p.kind!=='record'||!p.hasClearBadge||p.channelId!==extractChannelId(body.channelUrl)||Number(body.baseEntryId)!==baseRecord.id)return {ok:false,errors:['진엔딩 배지 추가는 같은 채널의 승인된 명예의 전당 기록이 필요합니다.']};
     if(body.hasTrueEndingBadge!==true)return {ok:false,errors:['진엔딩 배지 획득을 선택해 주세요.']};
     const checked=validate({...body,kind:'record',gameTime:{hours:Math.floor(p.seconds/3600),minutes:Math.floor(p.seconds%3600/60),seconds:p.seconds%60},clearDate:p.clearDate,color:p.color,hasClearBadge:true,hasTrueEndingBadge:true,isRetry:p.isRetry,isCasual:false});
-    return checked.ok?{ok:true,value:{...checked.value,kind:'ending',baseEntryId:baseRecord.id,badgeOnly:true,isCasual:true,endingIsCasual:true}}:checked;
+    return checked.ok?{ok:true,value:{...checked.value,kind:'ending',baseEntryId:baseRecord.id,badgeOnly:true,isCasual:null}}:checked;
   }
   const errors = [];
   const kind = body.kind,speedrun=kind==='speedrun';
@@ -72,7 +72,6 @@ function validate(body,{baseRecord}={}) {
     seconds, ...(speedrun?{centiseconds,vodStart,vodEnd}:{}), gameTime:formatTime(centiseconds,speedrun),
     clearDate, color: color || '#000080', clipUrl, badgeClipUrl, vodUrl,
     hasClearBadge: speedrun || body.hasClearBadge === true, hasTrueEndingBadge: !speedrun && body.hasTrueEndingBadge === true,
-    ...(body.hasTrueEndingBadge===true?{endingIsCasual:true}:{}),
     isShortcut: kind === 'shortcut', isRetry: !speedrun && body.isRetry === true, isCasual: false,
   } };
 }
