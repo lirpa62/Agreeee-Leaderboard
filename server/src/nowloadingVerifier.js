@@ -118,6 +118,7 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
   const retry=retryEligibility(payload,shortcutRecord);
   if(!retry.ok)return {...report,approved:false,automatic:false,needsBadgeClip:false,reasons:[retry.error]};
   if(retry.base)report.retryBase=retry.base;
+  if(retry.manualOnly)return {...report,manualOnly:true,automatic:false,...decide(payload,report,{shortcutRecord})};
   const endingOnly=payload.kind==='ending';
   const clips = [...new Set((endingOnly?[payload.badgeClipUrl,payload.clipUrl]:[payload.clipUrl,payload.badgeClipUrl]).filter(Boolean))];
   if (!clips.length) return {...report,manualOnly:true,automatic:false,...decide(payload,{manualOnly:true})};

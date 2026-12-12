@@ -18,7 +18,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
   }
   const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
     kind:row.kind,baseEntryId:row.payload.baseEntryId || null,gameTime:row.payload.gameTime,clearDate:row.payload.clearDate,
-    message:row.status==='review'&&row.report?.error&&!row.report?.errorCode&&!row.report?.adminEdited
+    message:row.status==='review'&&row.report?.error&&!row.report?.errorCode&&!row.report?.adminEdited&&!row.report?.manualOnly
       ? '영상 자동 판독을 완료하지 못해 관리자 확인이 필요합니다. 같은 클립으로 다시 자동 판독할 수 있습니다.'
       : row.note || '',createdAt:row.created_at,publishedAt:row.published_at,
     automatic:row.report?.automatic === true,
@@ -38,13 +38,17 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     try {
       const shortcutRecord=store.bestShortcut(row.payload.channelId,row.id),retry=retryEligibility(row.payload,shortcutRecord);
       const report=!retry.ok?{times:[],clearBadgeFrames:[],loadingBadgeFrames:[],approved:false,automatic:false,needsBadgeClip:false,reasons:[retry.error]}
+        :retry.manualOnly?{times:[],clearBadgeFrames:[],loadingBadgeFrames:[],manualOnly:true,automatic:false,retryBase:retry.base,...decide(row.payload,{manualOnly:true},{shortcutRecord})}
         :row.kind==='speedrun'?{manualOnly:true,automatic:false,...decide(row.payload,{manualOnly:true})}:await verifier(row.payload,chzzk,{shortcutRecord});
       // A manual decision takes precedence over a later OCR result.
       if (store.get(row.id)?.status !== 'processing') return;
       // The cup record may be revoked or edited while OCR is running.
       const currentRetry=retryEligibility(row.payload,store.bestShortcut(row.payload.channelId,row.id));
       if(!currentRetry.ok){report.approved=false;report.automatic=false;report.needsBadgeClip=false;report.reasons=[...new Set([...(report.reasons||[]),currentRetry.error])];delete report.retryBase;}
-      else if(currentRetry.base)report.retryBase=currentRetry.base;
+      else if(currentRetry.base){
+        report.retryBase=currentRetry.base;
+        if(currentRetry.manualOnly){report.approved=false;report.automatic=false;report.manualOnly=true;report.needsBadgeClip=false;report.reasons=[currentRetry.reason];}
+      }
       if(row.kind==='ending'&&report.approved&&!store.bestHall(row.payload.channelId)){
         report.approved=false;report.automatic=false;report.reasons=['승인된 본편 기록이 없어 진엔딩 배지 추가를 관리자에게 확인받아야 합니다.'];
       }
@@ -107,18 +111,18 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
       const previous=store.bestSpeedrun(checked.value.channelId);
       if(previous&&checked.value.centiseconds>=previous.payload.centiseconds)return res.status(409).json({ok:false,errors:[`이전 스피드런 ${previous.payload.gameTime}보다 짧은 기록만 등록할 수 있습니다.`]});
     }
-    const retry=retryEligibility(checked.value,store.bestShortcut(checked.value.channelId));
+    const shortcutRecord=store.bestShortcut(checked.value.channelId),retry=retryEligibility(checked.value,shortcutRecord);
     if(!retry.ok)return res.status(409).json({ok:false,errors:[retry.error]});
-    const hasClip=Boolean(checked.value.clipUrl || checked.value.badgeClipUrl);
-    if (hasClip && store.list('queued').length >= 20) return res.status(429).set('Retry-After','120').json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
+    const hasClip=Boolean(checked.value.clipUrl || checked.value.badgeClipUrl),needsOCR=hasClip&&!retry.manualOnly;
+    if (needsOCR && store.list('queued').length >= 20) return res.status(429).set('Retry-After','120').json({ok:false,errors:['판독 대기 작업이 많습니다. 잠시 후 다시 제출해 주세요.']});
     const created=store.create(checked.value);
     if (created.duplicate) return res.status(409).json({ok:false,errors:['이 채널의 같은 리그 기록을 이미 검토 중입니다.'],id:created.duplicate});
     // 접수 성공 1건당 한 번만 알립니다. 알림 장애는 기록 접수를 막지 않습니다.
-    try {Promise.resolve(notifySubmission(checked.value,{id:created.id,status:hasClip?'queued':'review'})).catch(()=>{});}catch{}
-    if (!hasClip) {
-      const report={manualOnly:true,automatic:false,...decide(checked.value,{manualOnly:true})};
+    try {Promise.resolve(notifySubmission(checked.value,{id:created.id,status:needsOCR?'queued':'review',...(retry.manualOnly?{message:retry.reason}:{})})).catch(()=>{});}catch{}
+    if (!needsOCR) {
+      const report={manualOnly:true,automatic:false,...(retry.base?{retryBase:retry.base}:{}),...decide(checked.value,{manualOnly:true},{shortcutRecord})};
       store.change(created.id,'review',report,report.reasons.join(' '),'manual_review');
-      return res.status(202).json({ok:true,...created,status:'review'});
+      return res.status(202).json({ok:true,...created,status:'review',message:report.reasons.join(' ')});
     }
     res.status(202).json({ok:true,...created,status:'queued'});
     setImmediate(()=>{work().catch(()=>{});});

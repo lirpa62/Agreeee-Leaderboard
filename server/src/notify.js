@@ -89,14 +89,14 @@ function nowloadingPayload(sub,{id,title,color,state,message}) {
   return {allowed_mentions:{parse:[]},embeds:[{title:`${title} #${id}`,color,...(url?{url}:{}),fields,timestamp:new Date().toISOString()}]};
 }
 
-/** VOD-only submissions enter manual review immediately; announce this once at intake. */
-function notifyNowloadingSubmission(sub, {id,status}={}) {
+/** Submissions that bypass OCR are announced once as manual review at intake. */
+function notifyNowloadingSubmission(sub, {id,status,message}={}) {
   const review=status==='review';
   send(nowloadingPayload(sub,{id,
     title:review?'🔎 NowLoading 관리자 승인 필요':'NowLoading 기록 등록 요청',
     color:review?COLORS.warning:COLORS.info,
     state:review?'관리자 수동 승인 대기':'클립 자동 판독 대기',
-    message:review?(sub.kind==='ending'?'기존 본편 기록에 진엔딩 배지만 추가하는 수동 검토입니다.':sub.kind==='speedrun'?'스피드런은 세이브 삭제·타이머·시작/종료 구간을 관리자에게 확인받습니다.':'다시보기만 제출되어 관리자 수동 확인을 기다립니다.'):null,
+    message:review?(message || (sub.kind==='ending'?'기존 본편 기록에 진엔딩 배지만 추가하는 수동 검토입니다.':sub.kind==='speedrun'?'스피드런은 세이브 삭제·타이머·시작/종료 구간을 관리자에게 확인받습니다.':'다시보기만 제출되어 관리자 수동 확인을 기다립니다.')):null,
   }));
 }
 

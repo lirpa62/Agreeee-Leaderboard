@@ -80,12 +80,15 @@ function retryEligibility(payload, shortcutRecord) {
   const p=shortcutRecord?.payload;
   if(shortcutRecord?.status!=='approved'||!Number.isSafeInteger(shortcutRecord?.id)||shortcutRecord.id<=0||p?.kind!=='shortcut'||p.channelId!==payload.channelId||!Number.isInteger(p.seconds)||p.seconds<=0)
     return {ok:false,error:'노풍선 재도전은 같은 채널의 승인된 풍선컵 기록이 있어야 등록할 수 있습니다.'};
-  if(!Number.isInteger(payload.seconds)||payload.seconds<=p.seconds)
-    return {ok:false,error:`노풍선 재도전의 로딩 시간은 풍선컵 기록 ${p.gameTime}보다 길어야 합니다.`};
-  return {ok:true,base:{id:shortcutRecord.id,channelId:p.channelId,seconds:p.seconds,gameTime:p.gameTime}};
+  if(!Number.isInteger(payload.seconds)||payload.seconds<=0)return {ok:false,error:'올바른 로딩 시간을 입력해 주세요.'};
+  const base={id:shortcutRecord.id,channelId:p.channelId,seconds:p.seconds,gameTime:p.gameTime};
+  if(payload.seconds<=p.seconds)return {ok:true,base,manualOnly:true,reason:`제출한 로딩 시간이 풍선컵 기록 ${p.gameTime}과 같거나 짧아 관리자 수동 판정을 기다립니다.`};
+  return {ok:true,base};
 }
 function decide(payload, report, {shortcutRecord}={}) {
   if(payload.kind==='speedrun')return {approved:false,needsBadgeClip:false,reasons:['스피드런은 자동 판독 없이 관리자가 전체 다시보기의 세이브 삭제·타이머·시작 및 종료 구간을 확인합니다.']};
+  const retry=retryEligibility(payload,shortcutRecord);
+  if(retry.manualOnly)return {approved:false,needsBadgeClip:false,reasons:[retry.reason]};
   if (report.manualOnly) return {approved:false,needsBadgeClip:false,reasons:['다시보기만 제출되어 OCR 없이 관리자 수동 승인을 기다립니다.']};
   const reasons = [];
   if (report.channelId !== payload.channelId) reasons.push('증빙 채널을 확인하지 못했거나 제출 채널과 다릅니다.');
@@ -116,7 +119,6 @@ function decide(payload, report, {shortcutRecord}={}) {
   if (needsBadgeClip) reasons.push(payload.kind === 'shortcut'
     ? '클립에서 로딩 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 배지가 보이는 클립을 추가해 주세요.'
     : '클립에서 본편 클리어 배지를 확인하지 못해 관리자 승인까지 보류됩니다. 클리어 배지가 보이는 클립을 추가해 주세요.');
-  const retry=retryEligibility(payload,shortcutRecord);
   if(!retry.ok)reasons.push(retry.error);
   // Three visually matched badges replace the former unconditional manual-only rule.
   if(payload.hasTrueEndingBadge&&new Set((report.trueEndingBadgeFrames || []).filter(row=>row.allThree===true).map(row=>row.frame)).size<2)return {approved:false,needsBadgeClip:true,reasons};

@@ -50,3 +50,13 @@ test('Discord network failure does not break the subsequent result notification 
   notify.notifyNowloadingResult({},{id:1,status:'review'});notify.notifyNowloadingResult({},{id:2,status:'approved'});
   await new Promise(resolve=>setTimeout(resolve,20));assert.equal(sent.length,2);
 });
+
+
+test('clip-based manual retry intake announces the actual comparison reason once',async()=>{
+  const {notify,sent}=notificationHarness();
+  notify.notifyNowloadingSubmission({kind:'record',isRetry:true,clipUrl:'https://chzzk.naver.com/clips/fixtureClip'},{id:45,status:'review',message:'풍선컵 기록과 같거나 짧아 관리자 수동 판정을 기다립니다.'});
+  await new Promise(resolve=>setTimeout(resolve,20));assert.equal(sent.length,1);
+  const embed=sent[0].embeds[0];assert.match(embed.title,/관리자 승인 필요/);
+  const reason=embed.fields.find(field=>field.name==='판독·검토 안내').value;
+  assert.match(reason,/풍선컵.*수동 판정/);assert.doesNotMatch(reason,/다시보기만/);
+});
