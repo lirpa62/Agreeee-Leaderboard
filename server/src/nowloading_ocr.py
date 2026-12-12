@@ -70,10 +70,10 @@ def game_title(rows):
             return True
     return False
 
-def read_digits(image, file):
+def read_digits(image, file, *, psm=7):
     """Read a numeric crop without receiving the submitted time."""
     image.save(file)
-    data=run(['tesseract',str(file),'stdout','-l','eng','--psm','7','-c','tessedit_char_whitelist=0123456789:','tsv'])
+    data=run(['tesseract',str(file),'stdout','-l','eng','--psm',str(psm),'-c','tessedit_char_whitelist=0123456789:','tsv'])
     words=[row for row in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
     text=''.join(row['text'] for row in words)
     confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
@@ -141,8 +141,34 @@ def numeric_time(image,label):
                     check=read_digits(original,Path(temporary)/'original.png')
                     if check and check['seconds']==winner:
                         observations.append({**best,'source':'preprocessed','passes':count,'originalConfirmed':True})
+            # Some pixel-font 1s become 7s under the normal line segmentation
+            # (e.g. invalid 77 minutes). Retry raw-line segmentation only when
+            # none of the original passes produced any valid time. Never replace
+            # a valid but ambiguous reading or use the submitted time as a hint.
+            if not votes:
+                raw_votes=[]
+                for threshold in (150,175,200):
+                    processed=crop.point(lambda value:0 if value>threshold else 255)
+                    if scale>1:processed=processed.resize((processed.width*scale,processed.height*scale),Image.Resampling.NEAREST)
+                    processed=ImageOps.expand(processed,border=12,fill=255)
+                    vote=read_digits(processed,Path(temporary)/'raw-line.png',psm=13)
+                    if vote:raw_votes.append(vote)
+                if raw_votes and len({row['seconds'] for row in raw_votes})==1:
+                    best=max(raw_votes,key=lambda row:row['confidence'])
+                    if len(raw_votes)>=2 and best['confidence']>=75 and (len(raw_votes)>=3 or best['confidence']>=85):
+                        observations.append({**best,'source':'preprocessed','passes':len(raw_votes),'digitSegmentation':'raw-line'})
     if len(set(row['seconds'] for row in observations))!=1: return None
     return max(observations,key=lambda row:row['confidence'])
+
+def confirm_time_label(image, label):
+    """Retry a weak result label as one line; retain its original geometry."""
+    box=(max(0,label['x']-.008),max(0,label['y']-.004),
+        min(1,label['x']+label['width']+.008),min(1,label['y']+label['height']+.004))
+    matches=[row for row in lines(image,box,'kor+eng',title=True)
+        if '쓴시간' in normalized(row['text']) and row['confidence']>=70]
+    if not matches:return None
+    return {**label,'confidence':max(row['confidence'] for row in matches),
+        'originalConfidence':label['confidence'],'labelSource':'tight-line'}
 
 def game_anchor(image, context=None):
     with Image.open(image) as source:
@@ -244,15 +270,21 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         value = normalized(row['text'])
         if inspect_badges and 'finaltalesquest클리어' in value and row['confidence'] >= 70 and row['x'] > .4 and row['y'] < .45:
             badges.append({'frame': frame, 'text': row['text'], 'confidence': round(row['confidence'], 1)})
-    seen_labels=set()
+    seen_labels=set();label_checks=0
     for label in labels:
         key=(round(label['x'],3),round(label['y'],3),normalized(label['text']))
         if key in seen_labels: continue
         seen_labels.add(key)
         if not .35<=label['x']<=.78: continue
-        if (desktop or credit_logos) and (not time_screen or label['confidence']<70 or '쓴시간' not in normalized(label['text'])):continue
+        if desktop or credit_logos:
+            if not time_screen or '쓴시간' not in normalized(label['text']):continue
+            if label['confidence']<70:
+                if label_checks>=2:continue
+                label_checks+=1;label=confirm_time_label(image,label)
+                if label is None:continue
         candidate=numeric_time(image,label)
         if candidate:
+            if label.get('labelSource'):candidate={**candidate,'labelSource':label['labelSource'],'labelConfidence':round(label['confidence'],1),'labelOriginalConfidence':round(label['originalConfidence'],1)}
             if neighboring_titles:candidate={**candidate,'anchorSource':'neighboring-game-titles','anchorFrames':neighboring_titles}
             if desktop:candidate={**candidate,'anchorSource':'desktop-icons','anchorConfidence':desktop['confidence']}
             if credit_logos:candidate={**candidate,'anchorSource':'credits-logo','logoKind':credit_logos[0]['kind'],'anchorFrames':[row['frame'] for row in credit_logos]}

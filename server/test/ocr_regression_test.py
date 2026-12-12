@@ -680,4 +680,55 @@ class CreditLogoRegression(unittest.TestCase):
             other={**first,**change} if change else {}
             self.assertFalse(ocr.same_window(first,other))
 
+class ResultLabelAndRawLineRegression(unittest.TestCase):
+    def numeric_label(self):
+        return {'text':'Loading에 쓴 시간','confidence':90,'x':794/1600,'y':420/900,'width':308/1600,'height':53/900}
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for pixel-font 1/7 regression')
+    def test_invalid_seventy_seven_minutes_is_reread_without_digit_substitution(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=OCRRegression().frame(root,time='time-21710.png')
+            result=ocr.numeric_time(image,self.numeric_label())
+            self.assertEqual(result['seconds'],8230);self.assertEqual(result['digitSegmentation'],'raw-line')
+            self.assertGreaterEqual(result['passes'],2);self.assertGreaterEqual(result['confidence'],85)
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for weak Korean label regression')
+    def test_weak_result_label_is_confirmed_without_moving_the_numeric_crop(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=OCRRegression().frame(root,time='label-21710.png')
+            label={'text':'Loading 0] 쓴 시간','confidence':48.6,'x':795/1600,'y':421/900,'width':304/1600,'height':53/900}
+            result=ocr.confirm_time_label(image,label)
+            self.assertIsNotNone(result);self.assertGreaterEqual(result['confidence'],70)
+            self.assertEqual(result['originalConfidence'],48.6)
+            for key in ('x','y','width','height'):self.assertEqual(result[key],label[key])
+            self.assertEqual(ocr.numeric_time(image,result)['seconds'],8230)
+
+    def test_label_retry_cannot_promote_low_confidence_or_other_labels(self):
+        label=self.numeric_label()
+        for text,confidence in [('Loading에 쓴 시간',69),('Loading 중 클릭 횟수',99),('2:17:10',99)]:
+            with self.subTest(text=text),patch.object(ocr,'lines',return_value=[{'text':text,'confidence':confidence}]):
+                self.assertIsNone(ocr.confirm_time_label('unused',label))
+
+    def raw_result(self,root,raw,primary=None):
+        image=OCRRegression().frame(root,time='time-21710.png');votes=iter(raw)
+        def read(image,file,*,psm=7):
+            return next(votes) if psm==13 else primary
+        with patch.object(ocr,'read_digits',side_effect=read):
+            return ocr.numeric_time(image,self.numeric_label())
+
+    def test_raw_line_needs_consensus_confidence_and_no_disagreement(self):
+        good={'seconds':8230,'text':'2:17:10','confidence':91}
+        other={**good,'seconds':8290,'text':'2:18:10'}
+        weak={**good,'confidence':72}
+        with tempfile.TemporaryDirectory() as root:
+            for votes,accepted in [([good,None,None],False),([weak,weak,None],False),([good,good,other],False),([good,good,None],True)]:
+                with self.subTest(votes=votes):
+                    self.assertEqual(self.raw_result(root,votes) is not None,accepted)
+
+    def test_existing_valid_but_uncertain_time_never_uses_raw_line_to_override_it(self):
+        weak={'seconds':8230,'text':'2:17:10','confidence':72}
+        with tempfile.TemporaryDirectory() as root:
+            # No raw votes are provided: any raw-line call would fail this test.
+            self.assertIsNone(self.raw_result(root,[],primary=weak))
+
 if __name__=='__main__': unittest.main()

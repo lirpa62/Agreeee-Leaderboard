@@ -26,3 +26,9 @@ Desktop matching requires both known icons in order, a blue window header, a gra
 window border, a dark result area, a result label and existing numeric consensus.
 A partial folder must retain its base and label; Help or a label alone is rejected.
 This fallback never supplies badge proof or changes ending-only verification.
+
+
+pnC1hDTdtS (public CHZZK clip): result label/time crops only, no chat or overlays.
+- label-21710.png: weak sparse label OCR followed by correctly segmented 2:17:10.
+- time-21710.png: pixel-font 1 misread as invalid 77 minutes by normal segmentation;
+  raw-line segmentation must independently produce threshold consensus.
