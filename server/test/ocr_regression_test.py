@@ -196,6 +196,21 @@ class EndingRegression(unittest.TestCase):
             self.assertEqual(times,[]);self.assertTrue(any(row.get('allThree') for row in badges))
 
 
+    def test_ending_without_a_triple_does_not_launch_text_ocr(self):
+        with patch.object(ocr,'match_badges',return_value={'loading':True,'mainClear':True,'trueEnding':False}),patch.object(ocr,'game_anchor',side_effect=AssertionError('No title OCR for missing ending badge')):
+            self.assertEqual(ocr.recognize(Path('unused'),'two-only',include_ending=True,skip_times=True),([],[],[]))
+
+    def test_ending_window_anchor_skips_title_but_keeps_missing_window_fallback(self):
+        visual={'loading':True,'mainClear':True,'trueEnding':True,'windowAnchor':True,'loadingConfidence':95,'mainConfidence':94,'endingConfidence':93}
+        with patch.object(ocr,'match_badges',return_value=visual),patch.object(ocr,'game_anchor',side_effect=AssertionError('No title OCR for anchored triple')):
+            self.assertTrue(any(row.get('allThree') for row in ocr.recognize(Path('unused'),'triple',include_ending=True,skip_times=True)[1]))
+        visual['windowAnchor']=False
+        for anchor in [False,True]:
+            with patch.object(ocr,'match_badges',return_value=visual),patch.object(ocr,'game_anchor',return_value=anchor) as title:
+                result=ocr.recognize(Path('unused'),'fallback',include_ending=True,skip_times=True)
+            title.assert_called_once();self.assertEqual(any(row.get('allThree') for row in result[1]),anchor)
+
+
 class TimeRefinementRegression(unittest.TestCase):
     def result(self, observations=None):
         return {'times': observations if observations is not None else [

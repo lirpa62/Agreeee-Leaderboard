@@ -57,9 +57,13 @@ async function inspectFile(file,{execute=execFile,kind='record',trueEnding=false
   if(!result||!Array.isArray(result.times)||!Array.isArray(result.clearBadgeFrames)||!Array.isArray(result.loadingBadgeFrames))throw new InspectionError('OCR_INVALID_OUTPUT');
   return result;
 }
-async function verify(payload, chzzk) {
+function endingProven(report) {
+  return new Set(report.trueEndingBadgeFrames.filter(row=>row.allThree===true).map(row=>row.frame)).size>=2;
+}
+async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download,inspect=inspectFile}={}) {
   const report = {times:[],clearBadgeFrames:[],loadingBadgeFrames:[],trueEndingBadgeFrames:[],channelId:null,followers:null};
-  const clips = [...new Set([payload.clipUrl,payload.badgeClipUrl].filter(Boolean))];
+  const endingOnly=payload.kind==='ending';
+  const clips = [...new Set((endingOnly?[payload.badgeClipUrl,payload.clipUrl]:[payload.clipUrl,payload.badgeClipUrl]).filter(Boolean))];
   if (!clips.length) return {...report,manualOnly:true,automatic:false,...decide(payload,{manualOnly:true})};
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(),'nowloading-evidence-'));
   try {
@@ -67,21 +71,39 @@ async function verify(payload, chzzk) {
     report.followers = channel?.followerCount ?? null;
     report.channelImageUrl = channel?.channelImageUrl || null;
     report.nameMatch = compareNames(payload.streamerName,channel?.channelName).match === 'same';
+    const sourceFor=async id=>{
+      const source=await resolveClip(id);
+      if(source.channelId!==payload.channelId)throw new Error('증빙이 제출한 스트리머의 채널과 다릅니다.');
+      report.channelId=source.channelId;
+      return source;
+    };
+    // Verify every submitted clip's owner before an ending-only early return.
+    // Otherwise a valid badge clip could hide an unrelated main clip.
+    const sources=[];
+    if(endingOnly)for(const clip of clips)sources.push(await sourceFor(clipId(clip)));
+    const failures=[];
     for (let index=0;index<clips.length;index++) {
       const id = clipId(clips[index]);
-      const source = await mediaInfo(id);
-      if (source.channelId !== payload.channelId) throw new Error('증빙이 제출한 스트리머의 채널과 다릅니다.');
-      report.channelId = source.channelId;
+      const source = endingOnly?sources[index]:await sourceFor(id);
       const file = path.join(temporary,`${index}.mp4`);
-      await download(source.url,file);
-      const result = await inspectFile(file,{kind:payload.kind,trueEnding:payload.hasTrueEndingBadge===true});
-      if (result.error) throw new Error('영상 OCR을 완료하지 못했습니다.');
-      report.times.push(...result.times.map(x=>({...x,frame:`${id}:${x.frame}`})));
-      report.clearBadgeFrames.push(...result.clearBadgeFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
-      report.loadingBadgeFrames.push(...(result.loadingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
-      report.trueEndingBadgeFrames.push(...(result.trueEndingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
-      await fs.unlink(file);
+      try {
+        await fetchVideo(source.url,file);
+        const result = await inspect(file,{kind:payload.kind,trueEnding:payload.hasTrueEndingBadge===true});
+        if (result.error) throw new Error('영상 OCR을 완료하지 못했습니다.');
+        report.times.push(...result.times.map(x=>({...x,frame:`${id}:${x.frame}`})));
+        report.clearBadgeFrames.push(...result.clearBadgeFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
+        report.loadingBadgeFrames.push(...(result.loadingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
+        report.trueEndingBadgeFrames.push(...(result.trueEndingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
+      }catch(error){
+        if(!endingOnly)throw error;
+        failures.push(error);
+        (report.clipErrors ||= []).push({clipId:id,code:error instanceof InspectionError?error.code:'EVIDENCE_UNAVAILABLE'});
+      }finally{await fs.rm(file,{force:true});}
+      // Ending updates need badges only. A timeout in another owned clip does
+      // not invalidate independently verified three-badge evidence.
+      if(endingOnly&&endingProven(report))break;
     }
+    if(endingOnly&&!endingProven(report)&&failures.length)throw failures[0];
   } catch(error) {
     report.error=error.message;
     if(error instanceof InspectionError){report.errorCode=error.code;report.errorDetails=error.details;}

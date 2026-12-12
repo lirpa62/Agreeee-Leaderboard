@@ -172,9 +172,13 @@ def game_anchor(image):
     return any(game_title(lines(image,box,'eng',title=True)) for box in title_boxes)
 
 def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_times=False):
-    anchor=game_anchor(image)
     times, badges, loading_badges = [], [], []
     visual=match_badges(image,include_ending=True) if inspect_badges and include_ending else {'loading':False,'mainClear':False}
+    # Badge-only updates never need text from result/title screens. Reject a
+    # missing triple before title OCR; a known triple plus blue window already
+    # meets the existing portrait anchor rule. Keep the original title fallback.
+    if skip_times and not visual.get('trueEnding'):return times,badges,loading_badges
+    anchor=True if skip_times and visual.get('windowAnchor') else game_anchor(image)
     if not anchor and not (include_ending and visual.get('windowAnchor') and visual.get('trueEnding')):
         return times, badges, loading_badges
     if inspect_badges and not include_ending:visual=match_badges(image)
