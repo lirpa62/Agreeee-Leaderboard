@@ -10,6 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
 import nowloading_ocr as ocr
 from nowloading_badges import match_badges
+from nowloading_desktop import match_desktop
 FIXTURES=Path(__file__).with_name('fixtures')/'nowloading'
 
 class OCRRegression(unittest.TestCase):
@@ -241,6 +242,81 @@ class ObscuredTitleRegression(unittest.TestCase):
                     self.assertEqual(times[0]['anchorFrames'],['main-0012.png','main-0016.png'])
                     self.assertGreaterEqual(times[0]['passes'],2)
                     self.assertEqual((clear,loading),([],[]))
+
+
+class DesktopAnchorRegression(unittest.TestCase):
+    def frame(self,root,variant=None,heldout=False):
+        file=OCRRegression().frame(root,time='time-80001.png',title=False)
+        with Image.open(file) as source:image=source.convert('RGB')
+        draw=ImageDraw.Draw(image)
+        draw.rectangle((120,73,1480,84),fill='#c0c0c0')
+        with Image.open(FIXTURES/('desktop-icons-heldout.png' if heldout else 'desktop-icons.png')) as icons:image.paste(icons,(20,248))
+        if variant=='covered-top':draw.rectangle((10,245,105,279),fill='#141414')
+        if variant=='no-folder':draw.rectangle((10,245,105,330),fill='#000000')
+        if variant=='no-help':draw.rectangle((10,335,105,410),fill='#000000')
+        if variant=='only-label':draw.rectangle((10,245,105,305),fill='#000000')
+        if variant=='no-window':draw.rectangle((110,30,1490,90),fill='#000000')
+        if variant=='no-gray-frame':draw.rectangle((120,73,1480,84),fill='#000000')
+        if variant=='no-blue-titlebar':draw.rectangle((110,30,1490,72),fill='#000000')
+        if variant=='no-label':draw.rectangle((780,410,1140,465),fill='#000000')
+        if variant=='no-clock':draw.rectangle((780,480,1140,550),fill='#000000')
+        if variant=='wrong-order':
+            first=image.crop((10,245,105,330));second=image.crop((10,335,105,420))
+            image.paste(second,(10,245));image.paste(first,(10,335))
+        if variant=='wide-gap':
+            help_icon=image.crop((10,335,105,420));draw.rectangle((10,335,105,420),fill='#000000');image.paste(help_icon,(10,480))
+        if variant=='bright-result':draw.rectangle((560,108,1520,880),fill='#ffffff')
+        image.save(file);return file
+
+    def test_known_folder_help_pair_and_partial_folder_are_matched(self):
+        with tempfile.TemporaryDirectory() as root:
+            for variant in [None,'covered-top']:
+                with self.subTest(variant=variant):
+                    match=match_desktop(self.frame(root,variant))
+                    self.assertIsNotNone(match)
+                    self.assertGreaterEqual(match['confidence'],89)
+            self.assertEqual(match['folderProof'],'base-and-label')
+
+    def test_held_out_icons_from_a_different_video_scale_are_matched(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNotNone(match_desktop(self.frame(root,heldout=True)))
+
+    def test_missing_icons_wrong_order_spacing_or_window_are_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            for variant in ['no-folder','no-help','only-label','no-window','no-gray-frame','no-blue-titlebar','no-clock','wrong-order','wide-gap','bright-result']:
+                with self.subTest(variant=variant):self.assertIsNone(match_desktop(self.frame(root,variant)))
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real pixel OCR regression')
+    def test_desktop_supports_time_with_existing_consensus_but_never_badge_proof(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root,'covered-top')
+            self.assertFalse(ocr.game_anchor(image))
+            times,clear,loading=ocr.recognize(image,'icons')
+            self.assertEqual([row['seconds'] for row in times],[28801])
+            self.assertEqual(times[0]['anchorSource'],'desktop-icons')
+            self.assertGreaterEqual(times[0]['confidence'],75)
+            self.assertGreaterEqual(times[0]['passes'],2)
+            self.assertEqual((clear,loading),([],[]))
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real pixel OCR regression')
+    def test_icons_and_clock_without_loading_label_do_not_count_as_time(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root,'no-label')
+            self.assertIsNone(match_desktop(image))
+            self.assertEqual(ocr.recognize(image,'no-label')[0],[])
+
+    def test_desktop_does_not_bypass_numeric_confidence_or_affect_ending_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=self.frame(root)
+            rows=[{'text':'Loading에 쓴 시간','confidence':90,'x':.5,'y':.46,'width':.2,'height':.04}]
+            with patch.object(ocr,'game_anchor',return_value=False),patch.object(ocr,'lines',return_value=rows),patch.object(ocr,'numeric_time',return_value=None):
+                self.assertEqual(ocr.recognize(image,'low-confidence')[0],[])
+            other_label=[{**rows[0],'text':'Loading 플레이 시간'}]
+            with patch.object(ocr,'game_anchor',return_value=False),patch.object(ocr,'lines',return_value=other_label),patch.object(ocr,'numeric_time',side_effect=AssertionError('Not the result label')):
+                self.assertEqual(ocr.recognize(image,'other-clock')[0],[])
+            with patch.object(ocr,'match_desktop',side_effect=AssertionError('Ending-only must keep its own badge rules')):
+                with patch.object(ocr,'match_badges',return_value={'loading':False,'mainClear':False}):
+                    self.assertEqual(ocr.recognize(image,'ending',include_ending=True,skip_times=True),([],[],[]))
 
 
 class EndingRegression(unittest.TestCase):

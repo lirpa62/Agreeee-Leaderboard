@@ -17,3 +17,12 @@ p1pcZudKzf: cropped game title bar and three menu badges in a portrait clip.
 The regression crop is from an earlier frame than the portrait matcher references.
 No captions, chat or broadcaster portraits are included. Portrait fallback still
 requires a blue game window and three specific badges in order in the same frame.
+
+Desktop fallback references: clean game UI only.
+- desktop-icons.png: Dajji/Help strip from xVesSKVEEg.
+- desktop-icons-heldout.png: the same desktop from kmywllNsxH at another scale.
+- time-80001.png: result label/time from EsAzaiQFO8; chat and portrait excluded.
+Desktop matching requires both known icons in order, a blue window header, a gray
+window border, a dark result area, a result label and existing numeric consensus.
+A partial folder must retain its base and label; Help or a label alone is rejected.
+This fallback never supplies badge proof or changes ending-only verification.

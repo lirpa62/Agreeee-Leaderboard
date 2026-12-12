@@ -16,6 +16,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 import numpy as np
 from nowloading_badges import match_badges
+from nowloading_desktop import match_desktop
 
 os.environ['OMP_THREAD_LIMIT'] = '1'
 
@@ -194,8 +195,15 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         anchor=True
     else:
         anchor=game_anchor(image,title_context) if title_context is not None else game_anchor(image)
+    desktop=None
     if not anchor and not (include_ending and visual.get('windowAnchor') and visual.get('trueEnding')):
-        return times, badges, loading_badges
+        if skip_times:return times,badges,loading_badges
+        desktop=match_desktop(image)
+        if not desktop:return times,badges,loading_badges
+        # Icons support time on the black result screen only. Badge proof still
+        # uses the existing title/three-badge rules independently.
+        inspect_badges=False
+        visual={'loading':False,'mainClear':False}
     if inspect_badges and not include_ending:visual=match_badges(image)
     if visual['loading']:
         loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence']})
@@ -213,13 +221,13 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
     time_screen=fraction(time_box,False)>.35
     time_rows=lines(image,time_box) if time_screen else []
     rows=list(time_rows)
-    if not visual['mainClear'] and (inspect_badges or time_screen) and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
+    if not desktop and not visual['mainClear'] and (inspect_badges or time_screen) and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
     has_label=any('쓴시간' in normalized(r['text']) for r in rows)
     has_time=any(re.fullmatch(r'\s*\d{1,3}\s*[:：]\s*\d{2}\s*[:：]\s*\d{2}\s*',r['text']) and r['confidence']>=75 for r in rows)
     has_badge_title=any('finaltalesques' in normalized(r['text']) for r in rows)
     has_clear=any('클리어' in normalized(r['text']) for r in rows)
     # Retry only promising frames with the full layout when sparse crops lose words.
-    if (has_label and not has_time) or (time_screen and has_time and not has_label) or (inspect_badges and has_badge_title and not has_clear):
+    if not desktop and ((has_label and not has_time) or (time_screen and has_time and not has_label) or (inspect_badges and has_badge_title and not has_clear)):
         rows.extend(lines(image))
     # Sparse OCR may split the English title and Korean word into adjacent blocks.
     for prefix in list(rows):
@@ -238,9 +246,11 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         if key in seen_labels: continue
         seen_labels.add(key)
         if not .35<=label['x']<=.78: continue
+        if desktop and (not time_screen or label['confidence']<70 or '쓴시간' not in normalized(label['text'])):continue
         candidate=numeric_time(image,label)
         if candidate:
             if neighboring_titles:candidate={**candidate,'anchorSource':'neighboring-game-titles','anchorFrames':neighboring_titles}
+            if desktop:candidate={**candidate,'anchorSource':'desktop-icons','anchorConfidence':desktop['confidence']}
             times.append({'frame':frame,**candidate})
     # Several OCR crops can see the same line. One frame is still only one observation.
     values={row['seconds'] for row in times}
