@@ -731,4 +731,39 @@ class ResultLabelAndRawLineRegression(unittest.TestCase):
             # No raw votes are provided: any raw-line call would fail this test.
             self.assertIsNone(self.raw_result(root,[],primary=weak))
 
+class ReviewPreviewRegression(unittest.TestCase):
+    def test_previews_crop_game_ui_and_do_not_modify_approval_observations(self):
+        from nowloading_previews import review_previews
+        import base64,io,copy
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root);image=Image.new('RGB',(1600,900),'red')
+            ImageDraw.Draw(image).rectangle((800,450,1200,720),fill='green');image.save(root/'main-0001.png')
+            result={'times':[{'frame':'main-0001.png','seconds':3600,'confidence':90,'previewBox':(.5,.5,.75,.8)}],'clearBadgeFrames':[],'loadingBadgeFrames':[]}
+            before=copy.deepcopy(result);previews=review_previews(root,result)
+            self.assertEqual(result,before);self.assertEqual(len(previews),1);self.assertTrue(previews[0]['recognized'])
+            with Image.open(io.BytesIO(base64.b64decode(previews[0]['data']))) as crop:
+                self.assertEqual(crop.size,(400,270));self.assertGreater(crop.getpixel((200,100))[1],100);self.assertLess(crop.getpixel((200,100))[0],20)
+
+    def test_conflicting_times_are_shown_before_duplicate_readings_and_images_are_bounded(self):
+        from nowloading_previews import review_previews
+        import base64,io
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root)
+            for i in range(1,6):Image.new('RGB',(1600,900),'white').save(root/f'main-{i:04}.png')
+            result={'times':[{'frame':f'main-{i:04}.png','seconds':time,'confidence':100-i} for i,time in [(1,60),(2,60),(3,61)]], 'clearBadgeFrames':[{'frame':'main-0004.png'}],'loadingBadgeFrames':[{'frame':'main-0005.png'}]}
+            previews=review_previews(root,result);self.assertEqual(len(previews),4);self.assertEqual([row['frame'] for row in previews[:2]],['main-0001.png','main-0003.png'])
+            for row in previews:
+                data=base64.b64decode(row['data']);self.assertLessEqual(len(data),160*1024)
+                with Image.open(io.BytesIO(data)) as image:self.assertLessEqual(image.width,960);self.assertLessEqual(image.height,540)
+
+    def test_unknown_time_is_explicitly_a_candidate_and_ending_updates_exclude_time(self):
+        from nowloading_previews import review_previews
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root);Image.new('RGB',(1600,900),'black').save(root/'main-0001.png')
+            result={'times':[],'clearBadgeFrames':[],'loadingBadgeFrames':[]}
+            contexts={'main-0001.png':{'timePreview':(.5,.5,.75,.8)}}
+            images=review_previews(root,result,contexts=contexts);self.assertEqual(len(images),1);self.assertFalse(images[0]['recognized'])
+            self.assertEqual(review_previews(root,result,'ending',contexts),[])
+            self.assertEqual(review_previews(root,{'times':[{'frame':'../../secret.png'}]}),[])
+
 if __name__=='__main__': unittest.main()

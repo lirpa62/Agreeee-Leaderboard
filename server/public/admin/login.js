@@ -58,7 +58,9 @@ $("passkeyBtn").addEventListener("click", async () => {
   try {
     const result=nextStep==="register" ? await AdminPasskeys.register($("setupCode").value) : await AdminPasskeys.authenticate();
     if (result.next!=="done") throw new Error("인증을 완료하지 못했습니다. 처음부터 다시 시도해 주세요.");
-    $("setupCode").value=""; location.href="/admin/";
+    $("setupCode").value="";
+    const entry=new URLSearchParams(location.search).get('entry') || '';
+    location.href=/^[1-9]\d{0,9}$/.test(entry)?`/admin/nowloading.html?entry=${entry}`:'/admin/';
   } catch (err) { error(err.name==="NotAllowedError" ? "패스키 확인이 취소됐거나 시간이 지났습니다. 다시 시도해 주세요." : err.message); }
   finally { busy=false; $("passkeyBtn").disabled=false; }
 });

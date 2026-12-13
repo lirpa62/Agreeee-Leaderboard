@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded offline OCR worker. Reads local files only; never opens submitted URLs."""
 import csv
+from nowloading_previews import review_previews
 import argparse
 from collections import Counter
 from difflib import SequenceMatcher
@@ -236,10 +237,10 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         visual={'loading':False,'mainClear':False}
     if inspect_badges and not include_ending:visual=match_badges(image)
     if visual['loading']:
-        loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence']})
+        loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence'], 'previewBox':visual.get('previewBox')})
     if visual['mainClear']:
-        badges.append({'frame':frame,'text':'본편 클리어 배지','source':'image','confidence':visual['mainConfidence']})
-    if visual.get('trueEnding'):badges.append({'frame':frame,'text':'진엔딩 배지 3개','source':'image','confidence':visual['endingConfidence'],'allThree':True,'kind':'true-ending'})
+        badges.append({'frame':frame,'text':'본편 클리어 배지','source':'image','confidence':visual['mainConfidence'], 'previewBox':visual.get('previewBox')})
+    if visual.get('trueEnding'):badges.append({'frame':frame,'text':'진엔딩 배지 3개','source':'image','confidence':visual['endingConfidence'],'allThree':True,'kind':'true-ending','previewBox':visual.get('previewBox')})
     if skip_times:return times,badges,loading_badges
     def fraction(box, bright):
         with Image.open(image) as source:
@@ -282,13 +283,15 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
                 if label_checks>=2:continue
                 label_checks+=1;label=confirm_time_label(image,label)
                 if label is None:continue
+        preview_box=(max(0,label['x']-.02),max(0,label['y']-.02),min(1,label['x']+label['width']+.04),min(1,label['y']+label['height']*4+.03))
+        if title_context is not None:title_context['timePreview']=preview_box
         candidate=numeric_time(image,label)
         if candidate:
             if label.get('labelSource'):candidate={**candidate,'labelSource':label['labelSource'],'labelConfidence':round(label['confidence'],1),'labelOriginalConfidence':round(label['originalConfidence'],1)}
             if neighboring_titles:candidate={**candidate,'anchorSource':'neighboring-game-titles','anchorFrames':neighboring_titles}
             if desktop:candidate={**candidate,'anchorSource':'desktop-icons','anchorConfidence':desktop['confidence']}
             if credit_logos:candidate={**candidate,'anchorSource':'credits-logo','logoKind':credit_logos[0]['kind'],'anchorFrames':[row['frame'] for row in credit_logos]}
-            times.append({'frame':frame,**candidate})
+            times.append({'frame':frame,**candidate,'previewBox':preview_box})
     # Several OCR crops can see the same line. One frame is still only one observation.
     values={row['seconds'] for row in times}
     times=[max(times,key=lambda row:row['confidence'])] if len(values)==1 else []
@@ -522,7 +525,7 @@ def refine_credit_logo(video, root, common, hit):
         return [(file.name,file) for file in sorted(root.glob(pattern+'*.png'))]
     except (OSError,subprocess.SubprocessError,ValueError):return []
 
-def analyze_video(video, kind='record', true_ending=False):
+def analyze_video(video, kind='record', true_ending=False, previews=False):
     meta = json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','format=duration','-of','json',str(video)]))
     duration = float(meta['format']['duration'])
     if not 0 < duration <= 180:
@@ -537,7 +540,9 @@ def analyze_video(video, kind='record', true_ending=False):
             run(common+['-i',str(video),'-an','-vf',f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{interval})',scale=1600:-2",
                 '-fps_mode','vfr','-frames:v','90',str(root/'main-%04d.png')],timeout=60)
             images=[(file.name,file) for file in sorted(root.glob('main-*.png'),reverse=True)]
-            result=analyze_images(images,kind,True);result['duration']=duration;return result
+            result=analyze_images(images,kind,True);result['duration']=duration
+            if previews:result['previews']=review_previews(root,result,kind)
+            return result
         run(common + ['-i',str(video),'-an','-vf','fps=1/2,scale=1600:-2','-frames:v','90',str(root/'main-%04d.png')], timeout=60)
         # Inspect the final seconds densely: badge tooltips can appear just before a clip ends.
         run(common + ['-sseof','-2','-i',str(video),'-an','-vf','fps=10,scale=1600:-2','-frames:v','20',str(root/'end-%04d.png')], timeout=30)
@@ -548,6 +553,7 @@ def analyze_video(video, kind='record', true_ending=False):
         recover_credit_times(images,contexts,result,refiner=lambda hit:refine_credit_logo(video,root,common,hit))
         if kind!='ending':refine_time(video, root, common, result, duration)
         result['duration'] = duration
+        if previews:result['previews']=review_previews(root,result,kind,contexts)
         return result
 
 if __name__ == '__main__':
@@ -555,6 +561,7 @@ if __name__ == '__main__':
         parser=argparse.ArgumentParser()
         parser.add_argument('--kind',choices=('record','shortcut','ending'),default='record')
         parser.add_argument('--images',action='store_true')
+        parser.add_argument('--previews',action='store_true')
         parser.add_argument('--true-ending',action='store_true')
         parser.add_argument('files',nargs='+')
         args=parser.parse_args()
@@ -562,7 +569,7 @@ if __name__ == '__main__':
             value = analyze_images([(str(i), Path(file)) for i,file in enumerate(args.files)],args.kind,args.true_ending)
         else:
             if len(args.files)!=1: raise ValueError('One local video is required')
-            value = analyze_video(Path(args.files[0]),args.kind,args.true_ending)
+            value = analyze_video(Path(args.files[0]),args.kind,args.true_ending,args.previews)
         print(json.dumps(value, ensure_ascii=False))
     except Exception as error:
         print(json.dumps({'error': type(error).__name__, 'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': []}))

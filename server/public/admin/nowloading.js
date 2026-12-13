@@ -5,7 +5,10 @@
   const linkFields=[['clipUrl','시간 클립','https://chzzk.naver.com/clips/…'],['badgeClipUrl','배지 클립','https://chzzk.naver.com/clips/…'],['vodUrl','다시보기','https://chzzk.naver.com/video/… 또는 https://youtu.be/…']];
   const escape=value=>String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const drafts=new Map(),notes=new Map();
-  let firsts={},rows=[],view='review',status='pending',editing=null,editorInitial='',loading=false;
+  const entry=new URLSearchParams(location.search).get('entry') || '';
+  const requestedEntry=/^[1-9]\d{0,9}$/.test(entry)?Number(entry):null;
+  let entryFocused=false;
+  let firsts={},rows=[],view='review',status=requestedEntry?'all':'pending',editing=null,editorInitial='',loading=false;
   function message(text,tone=''){$('state').textContent=text;$('state').className=tone?`is-${tone}`:'';}
   function href(value){
     try{const url=new URL(value);return ['https:','http:'].includes(url.protocol)&&!url.username&&!url.password&&['chzzk.naver.com','youtube.com','www.youtube.com','m.youtube.com','youtu.be'].includes(url.hostname)?url.href:'';}catch{return '';}
@@ -15,7 +18,7 @@
   }
   async function request(path,body){
     const response=await fetch('/api/admin/nowloading'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
-    if(response.status===401){location.href='login.html';throw new Error('로그인이 필요합니다.');}
+    if(response.status===401){location.href=requestedEntry?`login.html?entry=${requestedEntry}`:'login.html';throw new Error('로그인이 필요합니다.');}
     const data=await response.json().catch(()=>({}));
     if(!response.ok||!data.ok)throw new Error(data.error || `처리에 실패했습니다. (${response.status})`);
     return data;
@@ -134,6 +137,12 @@
     try{
       const data=await request('/entries');rows=data.rows;firsts=data.firsts || {};render();
       publication(data.publication);
+      if(requestedEntry&&!entryFocused){
+        entryFocused=true;
+        const card=$('entries').querySelector(`[data-id="${requestedEntry}"]`);
+        if(card){card.classList.add('nl-entry-target');card.tabIndex=-1;card.scrollIntoView({block:'center'});card.focus({preventScroll:true});message(`#${requestedEntry} 알림의 접수 기록입니다.`);}
+        else message('알림에 연결된 접수 기록을 찾을 수 없습니다.','error');
+      }
     }catch(error){message(error.message,'error');}finally{loading=false;$('refresh').disabled=false;}
   }
   function syncLeague(){
@@ -191,5 +200,6 @@
     catch(error){message(error.message,'error');}finally{$('publish').disabled=false;}
   });
   window.addEventListener('beforeunload',event=>{if(drafts.size||editing&&(JSON.stringify(editorValues())!==editorInitial||$('editNote').value.trim())){event.preventDefault();event.returnValue='';}});
+  if(requestedEntry)$('search').value=`#${requestedEntry}`;
   refresh();
 })();

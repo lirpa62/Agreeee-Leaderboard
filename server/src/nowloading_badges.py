@@ -74,7 +74,7 @@ def match_badges(path, debug=False, include_ending=False):
     loading=qualified['loading']
     pairs=[(clock,hero) for clock in loading for hero in qualified['main-clear']
            if .018*width<=hero['x']-clock['x']<=.075*width and abs(hero['y']-clock['y'])<=8 and abs(hero['size']-clock['size'])<=6]
-    result={'loading':bool(loading),'mainClear':bool(pairs)}
+    result={'loading':bool(loading),'mainClear':bool(pairs),'previewBox':(left/width,top/height,right/width,bottom/height)}
     if include_ending:
         triples=[(clock,hero,ending) for clock,hero in pairs for ending in qualified['true-ending'] if .018*width<=ending['x']-hero['x']<=.075*width and abs(ending['y']-hero['y'])<=8 and abs(ending['size']-hero['size'])<=8]
         result['trueEnding']=bool(triples);result['windowAnchor']=window_anchor

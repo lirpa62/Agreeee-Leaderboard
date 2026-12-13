@@ -5,6 +5,7 @@ const { promisify } = require('node:util');
 const execFile = promisify(require('node:child_process').execFile);
 const { clipId, decide, retryEligibility } = require('./nowloadingRules');
 const { compareNames } = require('./validate');
+const { decodePreviews, selectPreviews, attachPreviews } = require('./nowloadingPreviews');
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -99,7 +100,7 @@ function workerOutput(stdout) {try{return JSON.parse(stdout);}catch{return null;
 async function inspectFile(file,{execute=execFile,kind='record',trueEnding=false}={}) {
   let stdout;
   try {
-    ({stdout}=await execute('nice',['-n','10','python3',path.join(__dirname,'nowloading_ocr.py'),'--kind',['shortcut','ending'].includes(kind)?kind:'record',...(trueEnding?['--true-ending']:[]),file], {timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1',TMPDIR:path.dirname(file)}}));
+    ({stdout}=await execute('nice',['-n','10','python3',path.join(__dirname,'nowloading_ocr.py'),'--kind',['shortcut','ending'].includes(kind)?kind:'record','--previews',...(trueEnding?['--true-ending']:[]),file], {timeout:240000,maxBuffer:2*1024*1024,env:{...process.env,OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1',TMPDIR:path.dirname(file)}}));
   }catch(error){
     const output=workerOutput(error.stdout),workerError=/^[A-Za-z][A-Za-z0-9_]{0,60}$/.test(output?.error || '')?output.error:null;
     const timeout=error.code==='ETIMEDOUT'||(error.killed===true&&error.signal==='SIGTERM')||workerError==='TimeoutExpired';
@@ -108,7 +109,9 @@ async function inspectFile(file,{execute=execFile,kind='record',trueEnding=false
   const result=workerOutput(stdout);
   if(result?.error)throw new InspectionError(result.error==='TimeoutExpired'?'OCR_TIMEOUT':'OCR_PROCESS_FAILED');
   if(!result||!Array.isArray(result.times)||!Array.isArray(result.clearBadgeFrames)||!Array.isArray(result.loadingBadgeFrames))throw new InspectionError('OCR_INVALID_OUTPUT');
-  return result;
+  const previews=decodePreviews(result.previews);
+  delete result.previews;
+  return attachPreviews(result,previews);
 }
 function endingProven(report) {
   return new Set(report.trueEndingBadgeFrames.filter(row=>row.allThree===true).map(row=>row.frame)).size>=2;
@@ -124,9 +127,11 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
   if (!clips.length) return {...report,manualOnly:true,automatic:false,...decide(payload,{manualOnly:true})};
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(),'nowloading-evidence-'));
   let activeClipId;
+  const previews=[];
   try {
     const channel = await chzzk.getChannelById(payload.channelId, {fresh:true});
     report.followers = channel?.followerCount ?? null;
+    if(channel)report.channelCheckedAt=new Date().toISOString();
     report.channelImageUrl = channel?.channelImageUrl || null;
     report.nameMatch = compareNames(payload.streamerName,channel?.channelName).match === 'same';
     const sourceFor=async id=>{
@@ -150,6 +155,7 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
         await fetchVideo(source.url,file);
         const result = await inspect(file,{kind:payload.kind,trueEnding:payload.hasTrueEndingBadge===true});
         if (result.error) throw new Error('영상 OCR을 완료하지 못했습니다.');
+        previews.push(...(result.reviewImages || []).map(image=>({...image,frame:`${id}:${image.frame}`})));
         report.times.push(...result.times.map(x=>({...x,frame:`${id}:${x.frame}`})));
         report.clearBadgeFrames.push(...result.clearBadgeFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
         report.loadingBadgeFrames.push(...(result.loadingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
@@ -170,6 +176,6 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
   }
   finally {await fs.rm(temporary,{recursive:true,force:true});}
   const decision = decide(payload,report,{shortcutRecord});
-  return {...report,...decision,automatic:decision.approved};
+  return attachPreviews({...report,...decision,automatic:decision.approved},selectPreviews(previews));
 }
 module.exports = { verify, inspectFile, mediaInfo, download };

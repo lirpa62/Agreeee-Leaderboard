@@ -27,16 +27,25 @@ function isEnabled() {
   return Boolean(WEBHOOK_URL);
 }
 
-async function post(payload) {
+async function post(payload, files=[]) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(WEBHOOK_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
+    const url=new URL(WEBHOOK_URL);
+    if(payload.components?.length){url.searchParams.set('with_components','true');url.searchParams.set('wait','true');}
+    let body,headers;
+    if(files.length){
+      body=new FormData();body.set('payload_json',JSON.stringify(payload));
+      files.forEach((file,index)=>body.set(`files[${index}]`,new Blob([file.data],{type:'image/jpeg'}),file.name));
+    }else{body=JSON.stringify(payload);headers={'Content-Type':'application/json'};}
+    let res = await fetch(url.href, {method:'POST',headers,body,signal:controller.signal});
+    // A rejected image upload must not hide the review request itself.
+    if(files.length && [400,413].includes(res.status)){
+      try{await res.body?.cancel();}catch{}
+      const fallback={...payload,embeds:payload.embeds.slice(0,1)};delete fallback.attachments;
+      fallback.embeds=[{...fallback.embeds[0],footer:{text:'판독 이미지 전송에 실패했습니다. 원본 클립을 확인해 주세요.'}}];
+      res=await fetch(url.href,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(fallback),signal:controller.signal});
+    }
     if (!res.ok && res.status !== 204) {
       console.warn(`[알림] Discord 응답 ${res.status}`);
     }
@@ -49,13 +58,21 @@ async function post(payload) {
 }
 
 /** 순차 전송 + 최소 간격 유지 (호출자를 막지 않음) */
-function send(payload) {
+let queuedImageBytes=0;
+function send(payload, images=[]) {
   if (!isEnabled()) return;
+  let files=images;
+  const bytes=files.reduce((sum,file)=>sum+file.data.length,0);
+  if(queuedImageBytes+bytes>8*1024*1024){
+    files=[];payload={...payload,embeds:payload.embeds.slice(0,1)};delete payload.attachments;
+    payload.embeds=[{...payload.embeds[0],footer:{text:'알림이 많아 이미지 첨부를 생략했습니다. 원본 클립을 확인해 주세요.'}}];
+  }
+  const reserved=files.length?bytes:0;queuedImageBytes+=reserved;
   queue = queue.then(async () => {
     const wait = Math.max(0, MIN_INTERVAL_MS - (Date.now() - lastSentAt));
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     lastSentAt = Date.now();
-    await post(payload);
+    try{await post(payload,files);}finally{queuedImageBytes-=reserved;}
   });
 }
 
@@ -73,7 +90,7 @@ function safe(value, fallback = "—") {
   return s.length ? s.slice(0, 1024) : fallback;
 }
 
-function nowloadingPayload(sub,{id,title,color,state,message}) {
+function nowloadingPayload(sub,{id,title,color,state,message,report,review=false}) {
   const fields=[
     {name:'스트리머',value:safe(sub.streamerName),inline:true},
     {name:'리그',value:sub.kind==='ending'?'진엔딩 배지 추가':sub.kind==='speedrun'?'스피드런':sub.kind==='shortcut'?'풍선컵':'명예의 전당',inline:true},
@@ -85,31 +102,62 @@ function nowloadingPayload(sub,{id,title,color,state,message}) {
   if(sub.kind==='speedrun')fields.push({name:'다시보기 구간',value:`${sub.vodStart} → ${sub.vodEnd}`});
   if(message)fields.push({name:'판독·검토 안내',value:safe(message)});
   for(const [key,label] of [['clipUrl','클립'],['badgeClipUrl','배지 추가 클립'],['vodUrl','다시보기']])if(sub[key])fields.push({name:label,value:safe(sub[key])});
-  let url;try{url=new URL('/admin/nowloading.html',ADMIN_URL).href;}catch{}
-  return {allowed_mentions:{parse:[]},embeds:[{title:`${title} #${id}`,color,...(url?{url}:{}),fields,timestamp:new Date().toISOString()}]};
+  if(report){
+    const count=report.followers;
+    fields.push({name:'팔로워',value:Number.isSafeInteger(count)&&count>=0?`${count.toLocaleString('ko-KR')}명 · ${count>=3000?'기준 충족':'기준 미달'}`:'조회하지 못함',inline:true});
+    const checked=Date.parse(report.channelCheckedAt);
+    fields.push({name:'팔로워 조회 시각',value:Number.isFinite(checked)?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'medium',hour12:false}).format(new Date(checked))+' (한국시간)':'확인 시각 없음',inline:true});
+    if(!report.manualOnly){
+      const times=Array.isArray(report.times)?report.times:[];
+      const values=[...new Set(times.map(row=>row.text).filter(text=>/^\d{1,3}:\d{2}:\d{2}$/.test(text)))];
+      fields.push({name:'OCR 인식 시간',value:sub.kind==='ending'?'배지 추가 요청 · 시간 재검사 생략':safe(values.slice(0,10).map(text=>`${text} (${new Set(times.filter(row=>row.text===text).map(row=>row.frame)).size}개 프레임)`).join('\n'),'확인하지 못함')});
+      const frames=key=>new Set((Array.isArray(report[key])?report[key]:[]).map(row=>row.frame)).size;
+      fields.push({name:'배지 판독',value:`로딩 ${frames('loadingBadgeFrames')}개 · 본편 ${frames('clearBadgeFrames')}개 · 진엔딩 3개 동시 확인 ${frames('trueEndingBadgeFrames')}개 프레임`});
+    }
+  }
+  let url;try{
+    const target=new URL('/admin/nowloading.html',ADMIN_URL);
+    if(!['https:','http:'].includes(target.protocol)||target.username||target.password)throw Error();
+    if(Number.isSafeInteger(Number(id))&&Number(id)>0)target.searchParams.set('entry',String(Number(id)));
+    url=target.href;
+  }catch{}
+  return {allowed_mentions:{parse:[]},embeds:[{title:`${title} #${id}`,color,...(url?{url}:{}),fields,
+    ...(review?{footer:{text:'판독 이미지는 검토 참고용입니다. 원본 증빙 확인 후 관리자 페이지에서 승인하세요.'}}:{}),timestamp:new Date().toISOString()}],
+    ...(url?{components:[{type:1,components:[{type:2,style:5,label:'관리자 페이지에서 검토',url}]}]}:{})};
 }
 
 /** Submissions that bypass OCR are announced once as manual review at intake. */
-function notifyNowloadingSubmission(sub, {id,status,message}={}) {
+function notifyNowloadingSubmission(sub, {id,status,message,report}={}) {
   const review=status==='review';
   send(nowloadingPayload(sub,{id,
     title:review?'🔎 NowLoading 관리자 승인 필요':'NowLoading 기록 등록 요청',
     color:review?COLORS.warning:COLORS.info,
-    state:review?'관리자 수동 승인 대기':'클립 자동 판독 대기',
+    state:review?'관리자 수동 승인 대기':'클립 자동 판독 대기',report,review,
     message:review?(message || (sub.kind==='ending'?'기존 본편 기록에 진엔딩 배지만 추가하는 수동 검토입니다.':sub.kind==='speedrun'?'스피드런은 세이브 삭제·타이머·시작/종료 구간을 관리자에게 확인받습니다.':'다시보기만 제출되어 관리자 수동 확인을 기다립니다.')):null,
   }));
 }
 
 /** One outcome notification for each committed OCR result/manual-review transition. */
-function notifyNowloadingResult(sub,{id,status,message}={}) {
+function notifyNowloadingResult(sub,{id,status,message,report,images=[]}={}) {
   if(!['approved','review'].includes(status))return;
   const approved=status==='approved';
-  send(nowloadingPayload(sub,{id,
+  const payload=nowloadingPayload(sub,{id,
     title:approved?'✅ NowLoading 자동 승인':'🔎 NowLoading 관리자 승인 필요',
     color:approved?COLORS.success:COLORS.warning,
-    state:approved?'자동 승인 · 리더보드 반영 대기':'관리자 수동 승인 대기',
+    state:approved?'자동 승인 · 리더보드 반영 대기':'관리자 수동 승인 대기',report,review:!approved,
     message:message || (approved?'자동 검증을 통과했습니다. 리더보드 반영을 기다립니다.':'관리자가 증빙을 확인해야 합니다.'),
-  }));
+  });
+  const files=[];
+  if(!approved)for(const image of images.slice(0,4)){
+    if(!['time','badges'].includes(image.kind)||!Buffer.isBuffer(image.data)||image.data.length>160*1024||! /^(?:[A-Za-z0-9]+:)?(?:main|end|refine)-\d{4}\.png$/.test(image.frame))continue;
+    const name=`review-${files.length+1}.jpg`;
+    const label=image.kind==='time'?'로딩 시간':'클리어 배지';
+    files.push({name,data:image.data});
+    payload.embeds.push({title:`${label} ${image.recognized?'판독 화면':'판독 후보 (미확인)'}`,description:image.frame,image:{url:`attachment://${name}`}});
+  }
+  if(files.length)payload.attachments=files.map((file,index)=>({id:index,filename:file.name,description:payload.embeds[index+1].title}));
+  else if(!approved)payload.embeds[0].footer={text:report?.manualOnly?'자동 판독 없이 수동 검토하는 요청입니다. 관리자 페이지에서 원본 증빙을 확인해 주세요.':'첨부할 판독 이미지가 없습니다. 관리자 페이지에서 원본 클립을 확인해 주세요.'};
+  send(payload,files);
 }
 
 function notifyNewSubmission(sub, verify = {}) {

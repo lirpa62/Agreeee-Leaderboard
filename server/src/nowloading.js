@@ -13,8 +13,19 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
   notifyStatus=require('./notify').notifyNowloadingResult }) {
   const publicRouter = express.Router(), adminRouter = express.Router();
   let busy=false, stopped=false;
-  function notifyOutcome(row) {
-    try{Promise.resolve(notifyStatus(row.payload,{id:row.id,status:row.status,message:row.note || ''})).catch(()=>{});}catch{}
+  function sendNotification(notifier,payload,meta) {
+    const send=report=>{
+      try{Promise.resolve(notifier(payload,{...meta,report})).catch(()=>{});}catch{}
+    };
+    if(meta.status!=='review'||Number.isSafeInteger(meta.report?.followers)||typeof chzzk.getChannelById!=='function'){send(meta.report);return;}
+    // Notification-only lookup: never hold up intake, OCR or approval on Discord.
+    Promise.resolve().then(()=>chzzk.getChannelById(payload.channelId,{fresh:true})).then(channel=>{
+      if(store.get(meta.id)?.status!==meta.status)return;
+      send({...meta.report,followers:channel?.followerCount ?? null,...(channel?{channelCheckedAt:new Date().toISOString()}:{})});
+    }).catch(()=>{if(store.get(meta.id)?.status===meta.status)send(meta.report);});
+  }
+  function notifyOutcome(row,images=[]) {
+    sendNotification(notifyStatus,row.payload,{id:row.id,status:row.status,message:row.note || '',report:row.report,images});
   }
   const safe = row => row && ({id:row.id,status:row.status,streamerName:row.payload.streamerName,
     kind:row.kind,baseEntryId:row.payload.baseEntryId || null,gameTime:row.payload.gameTime,clearDate:row.payload.clearDate,
@@ -55,7 +66,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
       const updated=store.change(row.id,report.approved ? 'approved' : 'review',report,
         report.approved ? (row.kind==='ending'?'배지 3개·채널·팔로워 검증을 통과했습니다. 기존 시간·날짜를 유지하고 진엔딩 배지를 추가합니다.':`시간·${row.kind==='shortcut'?'로딩 클리어':'본편 클리어'} 배지·채널·팔로워 자동 검증을 통과했습니다.`) : (report.reasons || []).join(' '),
         report.approved ? 'auto_approve' : 'manual_review');
-      notifyOutcome(updated);
+      notifyOutcome(updated,report.reviewImages || []);
     } catch {
       if (store.get(row.id)?.status === 'processing') {
         const updated=store.change(row.id,'review',null,'자동 판독을 완료하지 못해 관리자 확인이 필요합니다.','manual_review');
@@ -118,7 +129,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     const created=store.create(checked.value);
     if (created.duplicate) return res.status(409).json({ok:false,errors:['이 채널의 같은 리그 기록을 이미 검토 중입니다.'],id:created.duplicate});
     // 접수 성공 1건당 한 번만 알립니다. 알림 장애는 기록 접수를 막지 않습니다.
-    try {Promise.resolve(notifySubmission(checked.value,{id:created.id,status:needsOCR?'queued':'review',...(retry.manualOnly?{message:retry.reason}:{})})).catch(()=>{});}catch{}
+    sendNotification(notifySubmission,checked.value,{id:created.id,status:needsOCR?'queued':'review',...(!needsOCR?{report:{manualOnly:true}}:{}),...(retry.manualOnly?{message:retry.reason}:{})});
     if (!needsOCR) {
       const report={manualOnly:true,automatic:false,...(retry.base?{retryBase:retry.base}:{}),...decide(checked.value,{manualOnly:true},{shortcutRecord})};
       store.change(created.id,'review',report,report.reasons.join(' '),'manual_review');

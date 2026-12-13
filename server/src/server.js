@@ -1217,7 +1217,8 @@ const PUBLIC_ADMIN_FILES = new Set([
 function requireAdminPage(req, res, next) {
   if (PUBLIC_ADMIN_FILES.has(req.path)) return next();
   if (verifyToken(parseCookies(req).admin)) return next();
-  res.redirect("/admin/login.html");
+  const entry=req.path==='/nowloading.html'&&/^[1-9]\d{0,9}$/.test(req.query.entry || '')?req.query.entry:null;
+  res.redirect(entry?`/admin/login.html?entry=${entry}`:'/admin/login.html');
 }
 
 /**
