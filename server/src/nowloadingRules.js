@@ -130,6 +130,19 @@ function decide(payload, report, {shortcutRecord}={}) {
   return { approved: reasons.length === 0, needsBadgeClip, reasons };
 }
 function publicRecords(entries, firsts={}) {
+  // Count only approved personal-best improvements, in submission order.
+  // Revoked entries never reach this publisher; clear dates do not define rank/history.
+  const runHistory=new Map();
+  for(const row of [...entries].sort((a,b)=>a.id-b.id)) {
+    const p=row.payload;if(p.kind!=='speedrun')continue;
+    const ticks=Number.isSafeInteger(p.centiseconds)?p.centiseconds:Math.round(p.seconds*100);
+    if(!Number.isSafeInteger(ticks)||ticks<=0)continue;
+    const history=runHistory.get(p.channelId)||[];
+    if(!history.length||ticks<history.at(-1).centiseconds){
+      history.push({id:row.id,centiseconds:ticks,gameTime:formatTime(ticks,true),clearDate:p.clearDate});
+      runHistory.set(p.channelId,history);
+    }
+  }
   const endings=new Map();
   for(const row of entries)if(row.payload.kind==='ending'||(row.payload.kind==='record'&&row.payload.hasTrueEndingBadge))endings.set(row.payload.channelId,row.payload);
   const best = new Map();
@@ -152,7 +165,8 @@ function publicRecords(entries, firsts={}) {
     firstClear:p.kind!=='shortcut'&&p.hasClearBadge&&firsts.main?.channelId===p.channelId,
     firstEnding:p.kind!=='shortcut'&&hasEnding&&firsts.ending?.channelId===p.channelId,
     hasSpeedrun:runs.has(p.channelId),firstSpeedrun:runs.has(p.channelId)&&firsts.speedrun?.channelId===p.channelId,
-    ...(runs.has(p.channelId)?{speedrunTime:runs.get(p.channelId).gameTime}:{}),
+    ...(runs.has(p.channelId)?{speedrunTime:runs.get(p.channelId).gameTime,speedrunUpdateCount:Math.max(0,(runHistory.get(p.channelId)?.length||1)-1)}:{}),
+    ...(p.kind==='speedrun'&&(runHistory.get(p.channelId)?.length||0)>1?{speedrunPrevious:runHistory.get(p.channelId).at(-2)}:{}),
   };}).sort((a,b) => a.seconds - b.seconds || a.id - b.id);
 }
 function profileUrl(value) {
