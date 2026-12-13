@@ -54,3 +54,8 @@ test('mode crops have priority within four private previews and never enter seri
  const report=await verify(payload(),channel,dependencies(async()=>attachPreviews({...observations(),casualModeFrames:[marker],modeCheck:{status:'casual'}},rows)));
  assert.equal(report.reviewImages[0].kind,'mode');assert.equal(report.reviewImages[0].frame,'firstClip:main-0001.png');assert.equal(JSON.stringify(report).includes('reviewImages'),false);
 });
+
+test('unreadable mode candidates keep their evidence and cannot pass as classic mode',async()=>{
+ const result=await verify(payload(),channel,dependencies(async()=>({...observations(),casualModeFrames:[],modeCandidateFrames:[{frame:'main-0001.png',previewBox:[.1,.1,.3,.2]}],modeCheck:{status:'incomplete'}})));
+ assert.equal(result.approved,false);assert.equal(result.modeCheckIncomplete,true);assert.equal(result.modeCandidateFrames[0].frame,'firstClip:main-0001.png');assert.match(result.reasons.join(' '),/모드 표시 확인을 완료하지 못해/);
+});

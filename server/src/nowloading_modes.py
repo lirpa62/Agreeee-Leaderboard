@@ -5,6 +5,7 @@ import io
 import subprocess
 import unicodedata
 from pathlib import Path
+from pathlib import Path
 from functools import lru_cache
 from PIL import Image, ImageOps
 import numpy as np
@@ -19,9 +20,15 @@ def ensure_languages():
         raise RuntimeError('Required mode OCR language data is unavailable')
     if not MODE_TEMPLATES:raise RuntimeError('Required mode UI templates are unavailable')
 
+def compact_label(text):
+    return ''.join(char for char in unicodedata.normalize('NFKC',text).lower() if char.isalnum())
+
 def casual_label(text):
     value=''.join(char for char in unicodedata.normalize('NFKC',text).lower() if char.isalnum())
     return any(label in value for label in ('カジュアルモード','캐주얼모드','casualmode'))
+
+def classic_label(text):
+    return compact_label(text) in ('クラシックモード','클래식모드','classicmode')
 
 def title_labels(path):
     """Color and frame geometry keep chat, subtitles and badge colors out of OCR."""
@@ -45,7 +52,7 @@ def title_labels(path):
             if np.count_nonzero(gray,axis=1).max()<width*.5:continue
             top=max(0,start-2)
             pixels=np.asarray(source.crop((0,top,width,min(height,end+2))),dtype=np.int16)
-            yellow=(pixels[:,:,0]>150)&(pixels[:,:,1]>135)&(pixels[:,:,2]<145)
+            yellow=(pixels[:,:,0]>80)&(pixels[:,:,1]>75)&(pixels[:,:,0]>pixels[:,:,2]+35)&(pixels[:,:,1]>pixels[:,:,2]+35)
             ys,xs=np.where(yellow)
             if len(xs)<12:continue
             y0,y1=int(ys.min()),int(ys.max())+1
@@ -101,6 +108,7 @@ def image_label(image):
             return {'text':'カジュアルモード','confidence':round(min(correlation,dice)*100,1),'method':'image-template'}
     return None
 
+
 def read_label(image, root):
     matched=image_label(image)
     if matched:return matched
@@ -110,12 +118,12 @@ def read_label(image, root):
         words=[row for row in csv.DictReader(io.StringIO(result.stdout),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
         text=' '.join(row['text'] for row in words)
         confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
-        if confidence>=70 and casual_label(text):return {'text':text,'confidence':round(confidence,1)}
+        if confidence>=70 and (casual_label(text) or classic_label(text)):return {'text':text,'confidence':round(confidence,1),'mode':'casual' if casual_label(text) else 'classic'}
     return None
 
 def scan_modes(images, root):
     ensure_languages()
-    result={'casualModeFrames':[],'modeCheck':{'version':1,'status':'complete','checkedFrames':0,'labelReads':0}}
+    result={'casualModeFrames':[],'modeCandidateFrames':[],'modeCheck':{'version':1,'status':'complete','checkedFrames':0,'labelReads':0}}
     seen=set()
     for frame,path in images:
         result['modeCheck']['checkedFrames']+=1
@@ -123,10 +131,14 @@ def scan_modes(images, root):
             signature=hashlib.sha256(str(image.size).encode()+image.tobytes()).digest()
             if signature in seen:continue
             if result['modeCheck']['labelReads']>=MAX_LABELS:
+                if len(result['modeCandidateFrames'])<2:result['modeCandidateFrames'].append({'frame':frame,'source':'title-bar','previewBox':box})
                 result['modeCheck']['status']='incomplete';return result
             seen.add(signature);result['modeCheck']['labelReads']+=1
             observation=read_label(image,root)
+            if observation and observation.get('mode')=='classic':continue
             if observation:
                 result['casualModeFrames'].append({'frame':frame,**observation,'source':'title-bar','previewBox':box})
                 result['modeCheck']['status']='casual';return result
+            if len(result['modeCandidateFrames'])<2:result['modeCandidateFrames'].append({'frame':frame,'source':'title-bar','previewBox':box})
+    if result['modeCandidateFrames']:result['modeCheck']['status']='incomplete'
     return result

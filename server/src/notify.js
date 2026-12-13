@@ -108,6 +108,7 @@ function nowloadingPayload(sub,{id,title,color,state,message,report,review=false
     const checked=Date.parse(report.channelCheckedAt);
     fields.push({name:'팔로워 조회 시각',value:Number.isFinite(checked)?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'medium',hour12:false}).format(new Date(checked))+' (한국시간)':'확인 시각 없음',inline:true});
     if(Array.isArray(report.casualModeFrames)&&report.casualModeFrames.length)fields.push({name:'게임 모드 표시',value:'캐주얼 모드 표시 감지 · 클래식 모드 증빙을 관리자에게 확인받아야 합니다.'});
+    if(report.modeCheckIncomplete===true)fields.push({name:'게임 모드 표시',value:'모드 표시를 명확히 판독하지 못해 관리자 확인이 필요합니다.'});
     if(!report.manualOnly){
       const times=Array.isArray(report.times)?report.times:[];
       const values=[...new Set(times.map(row=>row.text).filter(text=>/^\d{1,3}:\d{2}:\d{2}$/.test(text)))];

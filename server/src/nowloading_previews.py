@@ -21,7 +21,7 @@ def _previews(root, result, kind, contexts):
     for row in times:
         if row.get('seconds') not in seen:distinct.append(row);seen.add(row.get('seconds'))
     time_rows=(distinct+[row for row in times if row not in distinct])[:2] if kind!='ending' else []
-    selected=[('mode',row,True) for row in result.get('casualModeFrames',[])[:2]]+[('time',row,True) for row in time_rows]
+    selected=[('mode',row,True) for row in result.get('casualModeFrames',[])[:2]]+[('mode',row,False) for row in result.get('modeCandidateFrames',[])[:2]]+[('time',row,True) for row in time_rows]
     if not time_rows and kind!='ending':
         for frame,context in contexts.items():
             if context.get('timePreview'):

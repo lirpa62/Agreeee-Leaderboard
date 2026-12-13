@@ -71,7 +71,9 @@ class ModeRegression(unittest.TestCase):
             for text,confidence in [('カジュアルモード',69),('クラシックモード',99)]:
                 output=f'level\ttext\tconf\n5\t{text}\t{confidence}\n'
                 with patch.object(modes.subprocess,'run',return_value=type('Result',(),{'stdout':output})()):
-                    self.assertIsNone(modes.read_label(Image.new('L',(80,30),255),Path(root)))
+                    result=modes.read_label(Image.new('L',(80,30),255),Path(root))
+                    if result:self.assertEqual(result['mode'],'classic')
+                    else:self.assertEqual(confidence,69)
 
     def test_duplicate_label_pixels_are_read_once_and_candidate_budget_fails_to_manual(self):
         with tempfile.TemporaryDirectory() as root:
@@ -83,6 +85,13 @@ class ModeRegression(unittest.TestCase):
             with patch.object(modes,'ensure_languages'),patch.object(modes,'title_labels',return_value=labels),patch.object(modes,'read_label',return_value=None) as read:
                 result=modes.scan_modes([('main-0001.png',Path('unused'))],Path(root))
             self.assertEqual(read.call_count,12);self.assertEqual(result['modeCheck']['status'],'incomplete')
+
+    def test_unreadable_mode_label_never_counts_as_a_clean_classic_record(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(modes,'ensure_languages'),patch.object(modes,'title_labels',return_value=[(Image.new('L',(80,30),255),(.1,.1,.3,.2))]),patch.object(modes,'read_label',return_value=None):
+                result=modes.scan_modes([('main-0001.png',Path('unused'))],Path(root))
+            self.assertEqual(result['modeCheck']['status'],'incomplete')
+            self.assertEqual(result['modeCandidateFrames'][0]['frame'],'main-0001.png')
 
     def test_confident_detection_stops_without_reading_more_frames(self):
         with tempfile.TemporaryDirectory() as root:

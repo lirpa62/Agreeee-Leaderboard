@@ -109,7 +109,7 @@ async function inspectFile(file,{execute=execFile,kind='record',trueEnding=false
   const result=workerOutput(stdout);
   if(result?.error)throw new InspectionError(result.error==='TimeoutExpired'?'OCR_TIMEOUT':'OCR_PROCESS_FAILED');
   if(!result||!Array.isArray(result.times)||!Array.isArray(result.clearBadgeFrames)||!Array.isArray(result.loadingBadgeFrames))throw new InspectionError('OCR_INVALID_OUTPUT');
-  if(result.casualModeFrames!==undefined&&!Array.isArray(result.casualModeFrames))throw new InspectionError('OCR_INVALID_OUTPUT');
+  if((result.modeCandidateFrames!==undefined&&!Array.isArray(result.modeCandidateFrames))||(result.casualModeFrames!==undefined&&!Array.isArray(result.casualModeFrames)))throw new InspectionError('OCR_INVALID_OUTPUT');
   if(result.modeCheck&&(!['complete','casual','incomplete'].includes(result.modeCheck.status)||(result.modeCheck.status==='casual')!==Boolean(result.casualModeFrames?.length)))throw new InspectionError('OCR_INVALID_OUTPUT');
   const previews=decodePreviews(result.previews);
   delete result.previews;
@@ -161,6 +161,7 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
         if (result.error) throw new Error('영상 OCR을 완료하지 못했습니다.');
         previews.push(...(result.reviewImages || []).map(image=>({...image,frame:`${id}:${image.frame}`})));
         report.casualModeFrames.push(...(result.casualModeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
+        if(result.modeCandidateFrames?.length)(report.modeCandidateFrames ||= []).push(...result.modeCandidateFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
         if(result.modeCheck){
           (report.modeChecks ||= []).push({clipId:id,...result.modeCheck});
           if(result.modeCheck.status==='incomplete')report.modeCheckIncomplete=true;
