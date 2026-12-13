@@ -4,6 +4,7 @@ import hashlib
 import io
 import subprocess
 import unicodedata
+from pathlib import Path
 from functools import lru_cache
 from PIL import Image, ImageOps
 import numpy as np
@@ -16,6 +17,7 @@ def ensure_languages():
     result=subprocess.run(['tesseract','--list-langs'],check=True,capture_output=True,text=True,timeout=10)
     if not {'jpn','kor','eng'}.issubset(set(result.stdout.splitlines())):
         raise RuntimeError('Required mode OCR language data is unavailable')
+    if not MODE_TEMPLATES:raise RuntimeError('Required mode UI templates are unavailable')
 
 def casual_label(text):
     value=''.join(char for char in unicodedata.normalize('NFKC',text).lower() if char.isalnum())
@@ -73,7 +75,35 @@ def title_labels(path):
                 labels.append((crop,box))
         return labels
 
+
+def template_data(image):
+    box=ImageOps.invert(image.convert('L')).getbbox()
+    if not box:return None
+    crop=image.crop(box).convert('L')
+    return crop.width/crop.height,1-np.asarray(crop.resize((192,24),Image.Resampling.BILINEAR),dtype=np.float32)/255
+
+# Full, fixed game-UI labels only; no suffix-only or fuzzy text recognition.
+MODE_TEMPLATES=[]
+for file in sorted(Path(__file__).with_name('mode-templates').glob('casual-jpn-*.png')):
+    with Image.open(file) as image:MODE_TEMPLATES.append(template_data(image))
+
+def image_label(image):
+    candidate=template_data(image)
+    if candidate is None:return None
+    aspect,pixels=candidate;centered=pixels-pixels.mean()
+    for ref_aspect,reference in MODE_TEMPLATES:
+        if abs(aspect/ref_aspect-1)>.08:continue
+        ref_centered=reference-reference.mean()
+        correlation=float(np.sum(centered*ref_centered)/(np.linalg.norm(centered)*np.linalg.norm(ref_centered)+1e-9))
+        dice=float(2*np.minimum(pixels,reference).sum()/(pixels.sum()+reference.sum()+1e-9))
+        error=float(np.abs(pixels-reference).mean())
+        if correlation>=.9 and dice>=.9 and error<=.08:
+            return {'text':'カジュアルモード','confidence':round(min(correlation,dice)*100,1),'method':'image-template'}
+    return None
+
 def read_label(image, root):
+    matched=image_label(image)
+    if matched:return matched
     file=root/'mode-label.png';image.save(file)
     for psm in (7,13):
         result=subprocess.run(['tesseract',str(file),'stdout','-l',LANGUAGES,'--psm',str(psm),'tsv'],check=True,capture_output=True,text=True,timeout=15)

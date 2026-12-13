@@ -27,11 +27,21 @@ class ModeRegression(unittest.TestCase):
     @unittest.skipUnless(shutil.which('tesseract'),'Tesseract with jpn/kor/eng required')
     def test_real_japanese_and_korean_title_markers_block_but_classic_does_not(self):
         with tempfile.TemporaryDirectory() as root:
-            for fixture in ['mode-japanese-title.png','mode-korean-title.png','mode-classic-title.png']:
+            for fixture in ['mode-japanese-title.png','mode-japanese-heldout.png','mode-korean-title.png','mode-classic-title.png','mode-japanese-classic.png']:
                 with self.subTest(fixture=fixture):
                     result=modes.scan_modes([('main-0001.png',self.frame(root,fixture))],Path(root))
                     self.assertEqual(result['modeCheck']['status'],'complete' if 'classic' in fixture else 'casual')
                     if 'classic' not in fixture:self.assertGreaterEqual(result['casualModeFrames'][0]['confidence'],70)
+
+    def test_template_rejects_incomplete_mirrored_and_different_mode_labels(self):
+        with tempfile.TemporaryDirectory() as root:
+            label,_=modes.title_labels(self.frame(root))[0]
+            tight=label.crop(modes.ImageOps.invert(label).getbbox())
+            self.assertIsNotNone(modes.image_label(label))
+            self.assertIsNone(modes.image_label(tight.crop((round(tight.width*.16),0,tight.width,tight.height))))
+            self.assertIsNone(modes.image_label(tight.transpose(Image.Transpose.FLIP_LEFT_RIGHT)))
+            classic,_=modes.title_labels(self.frame(root,'mode-classic-title.png'))[0]
+            self.assertIsNone(modes.image_label(classic))
 
     def test_chat_text_and_marker_without_framed_blue_title_do_not_trigger_mode_ocr(self):
         with tempfile.TemporaryDirectory() as root:
