@@ -21,7 +21,7 @@ def _previews(root, result, kind, contexts):
     for row in times:
         if row.get('seconds') not in seen:distinct.append(row);seen.add(row.get('seconds'))
     time_rows=(distinct+[row for row in times if row not in distinct])[:2] if kind!='ending' else []
-    selected=[('time',row,True) for row in time_rows]
+    selected=[('mode',row,True) for row in result.get('casualModeFrames',[])[:2]]+[('time',row,True) for row in time_rows]
     if not time_rows and kind!='ending':
         for frame,context in contexts.items():
             if context.get('timePreview'):
@@ -43,6 +43,9 @@ def _previews(root, result, kind, contexts):
         try:
             with Image.open(root/frame) as source:
                 image=source.convert('RGB').crop(tuple(round(v*s) for v,s in zip(box,(source.width,source.height,source.width,source.height))))
+                if category=='mode':
+                    scale=min(4,960/image.width,180/image.height)
+                    if scale>1:image=image.resize((round(image.width*scale),round(image.height*scale)),Image.Resampling.NEAREST)
                 image.thumbnail((960,540),Image.Resampling.LANCZOS)
                 output=io.BytesIO();image.save(output,format='JPEG',quality=85)
             data=output.getvalue()

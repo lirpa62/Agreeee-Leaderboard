@@ -316,8 +316,12 @@ NOWLOADING_REPO_DIR=/home/ubuntu/nowloading_leaderboard
 기본값은 비활성화입니다. 활성화하기 전에 아래 도구와 전용 Git 저장소를 준비합니다.
 
 ```bash
-sudo apt-get install --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-kor python3-pil python3-numpy
+sudo apt-get install --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-kor tesseract-ocr-jpn python3-pil python3-numpy
 ```
+
+일반 명예의 전당·풍선컵은 게임 제목줄의 한국어·일본어 캐주얼 모드 표시를 먼저 검사합니다.
+표시를 확인하면 시간·배지 판독을 생략하고 관리자 검토로 보냅니다. 일본어 모델 누락이나
+표시 판독 한도 초과도 자동 승인을 막습니다. 진엔딩 배지만 추가하는 요청은 모드 검사 예외입니다.
 
 NowLoading 저장소에는 해당 저장소에만 쓰기 가능한 SSH 배포 키를 설정합니다.
 발행기는 전작의 전역 Git 설정을 사용하지 않습니다. 원격 main을 가져와 리베이스한
@@ -517,7 +521,7 @@ OCR 오류는 자동 재시도하지 않습니다. 조회·다운로드·OCR 실
 OCR 회귀 검증(운영 도구가 설치된 환경):
 
 ```bash
-OMP_THREAD_LIMIT=1 OPENBLAS_NUM_THREADS=1 python3 -m unittest discover -s test -p 'ocr_regression_test.py'
+OMP_THREAD_LIMIT=1 OPENBLAS_NUM_THREADS=1 python3 -m unittest discover -s test -p 'ocr*_test.py'
 ```
 
 테스트에는 게임 UI만 자른 공개 클립 표본을 사용합니다. `5:48:34`·`2:32:15`의 숫자

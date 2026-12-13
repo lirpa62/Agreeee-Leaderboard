@@ -91,3 +91,11 @@ test('automatic approvals send the snapshot but omit image uploads',async()=>{
  const {notify,sent}=uploadHarness();notify.notifyNowloadingResult({},{id:45,status:'approved',report:{followers:2999,channelCheckedAt:'2026-12-13T10:00:00Z'},images:[preview]});
  await new Promise(resolve=>setTimeout(resolve,20));assert.equal(sent[0].form,false);assert.equal(sent[0].payload.embeds.length,1);assert.match(sent[0].payload.embeds[0].fields.find(row=>row.name==='팔로워').value,/기준 미달/);
 });
+
+test('casual mode review includes the detected title crop and keeps the authenticated review link',async()=>{
+ const {notify,sent}=uploadHarness();
+ notify.notifyNowloadingResult({kind:'record',gameTime:'1:00:00'},{id:46,status:'review',message:'캐주얼 모드 표시로 관리자 확인 대기',report:{followers:5000,casualModeFrames:[{text:'カジュアルモード',frame:'clip:main-0001.png'}]},images:[{...preview,kind:'mode'}]});
+ await new Promise(resolve=>setTimeout(resolve,20));assert.equal(sent.length,1);const payload=sent[0].payload;
+ assert.equal(sent[0].form,true);assert.match(payload.embeds[1].title,/게임 모드 표시 판독 화면/);assert.match(payload.embeds[0].fields.find(row=>row.name==='게임 모드 표시').value,/캐주얼 모드/);
+ assert.equal(payload.components[0].components[0].style,5);assert.match(payload.components[0].components[0].url,/entry=46/);assert.deepEqual(payload.allowed_mentions.parse,[]);
+});

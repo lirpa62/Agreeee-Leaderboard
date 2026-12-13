@@ -109,6 +109,8 @@ async function inspectFile(file,{execute=execFile,kind='record',trueEnding=false
   const result=workerOutput(stdout);
   if(result?.error)throw new InspectionError(result.error==='TimeoutExpired'?'OCR_TIMEOUT':'OCR_PROCESS_FAILED');
   if(!result||!Array.isArray(result.times)||!Array.isArray(result.clearBadgeFrames)||!Array.isArray(result.loadingBadgeFrames))throw new InspectionError('OCR_INVALID_OUTPUT');
+  if(result.casualModeFrames!==undefined&&!Array.isArray(result.casualModeFrames))throw new InspectionError('OCR_INVALID_OUTPUT');
+  if(result.modeCheck&&(!['complete','casual','incomplete'].includes(result.modeCheck.status)||(result.modeCheck.status==='casual')!==Boolean(result.casualModeFrames?.length)))throw new InspectionError('OCR_INVALID_OUTPUT');
   const previews=decodePreviews(result.previews);
   delete result.previews;
   return attachPreviews(result,previews);
@@ -117,7 +119,7 @@ function endingProven(report) {
   return new Set(report.trueEndingBadgeFrames.filter(row=>row.allThree===true).map(row=>row.frame)).size>=2;
 }
 async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download,inspect=inspectFile,shortcutRecord}={}) {
-  const report = {times:[],clearBadgeFrames:[],loadingBadgeFrames:[],trueEndingBadgeFrames:[],channelId:null,followers:null};
+  const report = {times:[],clearBadgeFrames:[],loadingBadgeFrames:[],trueEndingBadgeFrames:[],casualModeFrames:[],channelId:null,followers:null};
   const retry=retryEligibility(payload,shortcutRecord);
   if(!retry.ok)return {...report,approved:false,automatic:false,needsBadgeClip:false,reasons:[retry.error]};
   if(retry.base)report.retryBase=retry.base;
@@ -150,12 +152,19 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
       const id = clipId(clips[index]);
       activeClipId=id;
       const source = endingOnly?sources[index]:await sourceFor(id);
+      // Check every submitted owner even after a casual marker made approval impossible.
+      if(!endingOnly&&report.casualModeFrames.length)continue;
       const file = path.join(temporary,`${index}.mp4`);
       try {
         await fetchVideo(source.url,file);
         const result = await inspect(file,{kind:payload.kind,trueEnding:payload.hasTrueEndingBadge===true});
         if (result.error) throw new Error('영상 OCR을 완료하지 못했습니다.');
         previews.push(...(result.reviewImages || []).map(image=>({...image,frame:`${id}:${image.frame}`})));
+        report.casualModeFrames.push(...(result.casualModeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
+        if(result.modeCheck){
+          (report.modeChecks ||= []).push({clipId:id,...result.modeCheck});
+          if(result.modeCheck.status==='incomplete')report.modeCheckIncomplete=true;
+        }
         report.times.push(...result.times.map(x=>({...x,frame:`${id}:${x.frame}`})));
         report.clearBadgeFrames.push(...result.clearBadgeFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
         report.loadingBadgeFrames.push(...(result.loadingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));

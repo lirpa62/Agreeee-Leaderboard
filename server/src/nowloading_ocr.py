@@ -19,6 +19,7 @@ import numpy as np
 from nowloading_badges import match_badges
 from nowloading_desktop import match_desktop, result_layout, window_border
 import nowloading_logos as logos
+import nowloading_modes as modes
 
 os.environ['OMP_THREAD_LIMIT'] = '1'
 
@@ -559,8 +560,14 @@ def analyze_video(video, kind='record', true_ending=False, previews=False):
         # Inspect the final seconds densely: badge tooltips can appear just before a clip ends.
         run(common + ['-sseof','-2','-i',str(video),'-an','-vf','fps=10,scale=1600:-2','-frames:v','20',str(root/'end-%04d.png')], timeout=30)
         images = [(file.name, file) for file in sorted(root.glob('*.png'))]
+        mode_result=modes.scan_modes(images,root)
+        if mode_result['modeCheck']['status']!='complete':
+            result={'times':[],'clearBadgeFrames':[],'loadingBadgeFrames':[],'frameCount':len(images),'duration':duration,**mode_result}
+            if previews:result['previews']=review_previews(root,result,kind)
+            return result
         contexts={}
         result = analyze_images(images, kind,true_ending,title_contexts=contexts)
+        result.update(mode_result)
         recover_obscured_times(images,contexts,result)
         recover_credit_times(images,contexts,result,refiner=lambda hit:refine_credit_logo(video,root,common,hit))
         if kind!='ending':refine_time(video, root, common, result, duration)
@@ -578,7 +585,12 @@ if __name__ == '__main__':
         parser.add_argument('files',nargs='+')
         args=parser.parse_args()
         if args.images:
-            value = analyze_images([(str(i), Path(file)) for i,file in enumerate(args.files)],args.kind,args.true_ending)
+            images=[(f'main-{i+1:04}.png',Path(file)) for i,file in enumerate(args.files)]
+            with tempfile.TemporaryDirectory(prefix='nowloading-mode-') as temporary:
+                mode_result=modes.scan_modes(images,Path(temporary)) if args.kind!='ending' else {}
+                blocked=mode_result.get('modeCheck',{}).get('status') in ('casual','incomplete')
+                value={'times':[],'clearBadgeFrames':[],'loadingBadgeFrames':[],'frameCount':len(images)} if blocked else analyze_images(images,args.kind,args.true_ending)
+                value.update(mode_result)
         else:
             if len(args.files)!=1: raise ValueError('One local video is required')
             value = analyze_video(Path(args.files[0]),args.kind,args.true_ending,args.previews)

@@ -107,6 +107,7 @@ function nowloadingPayload(sub,{id,title,color,state,message,report,review=false
     fields.push({name:'팔로워',value:Number.isSafeInteger(count)&&count>=0?`${count.toLocaleString('ko-KR')}명 · ${count>=3000?'기준 충족':'기준 미달'}`:'조회하지 못함',inline:true});
     const checked=Date.parse(report.channelCheckedAt);
     fields.push({name:'팔로워 조회 시각',value:Number.isFinite(checked)?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'medium',hour12:false}).format(new Date(checked))+' (한국시간)':'확인 시각 없음',inline:true});
+    if(Array.isArray(report.casualModeFrames)&&report.casualModeFrames.length)fields.push({name:'게임 모드 표시',value:'캐주얼 모드 표시 감지 · 클래식 모드 증빙을 관리자에게 확인받아야 합니다.'});
     if(!report.manualOnly){
       const times=Array.isArray(report.times)?report.times:[];
       const values=[...new Set(times.map(row=>row.text).filter(text=>/^\d{1,3}:\d{2}:\d{2}$/.test(text)))];
@@ -149,9 +150,9 @@ function notifyNowloadingResult(sub,{id,status,message,report,images=[]}={}) {
   });
   const files=[];
   if(!approved)for(const image of images.slice(0,4)){
-    if(!['time','badges'].includes(image.kind)||!Buffer.isBuffer(image.data)||image.data.length>160*1024||! /^(?:[A-Za-z0-9]+:)?(?:main|end|refine)-\d{4}\.png$/.test(image.frame))continue;
+    if(!['time','badges','mode'].includes(image.kind)||!Buffer.isBuffer(image.data)||image.data.length>160*1024||! /^(?:[A-Za-z0-9]+:)?(?:main|end|refine)-\d{4}\.png$/.test(image.frame))continue;
     const name=`review-${files.length+1}.jpg`;
-    const label=image.kind==='time'?'로딩 시간':'클리어 배지';
+    const label=image.kind==='mode'?'게임 모드 표시':image.kind==='time'?'로딩 시간':'클리어 배지';
     files.push({name,data:image.data});
     payload.embeds.push({title:`${label} ${image.recognized?'판독 화면':'판독 후보 (미확인)'}`,description:image.frame,image:{url:`attachment://${name}`}});
   }

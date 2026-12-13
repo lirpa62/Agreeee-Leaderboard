@@ -94,6 +94,10 @@ function decide(payload, report, {shortcutRecord}={}) {
   if (report.channelId !== payload.channelId) reasons.push('증빙 채널을 확인하지 못했거나 제출 채널과 다릅니다.');
   if (!Number.isFinite(report.followers) || report.followers < 3000) reasons.push('현재 팔로워 3,000명 이상 조건을 확인하지 못했습니다.');
   if (report.nameMatch !== true) reasons.push('입력한 이름과 실제 채널명이 일치하는지 관리자 확인이 필요합니다.');
+  const casual=payload.kind!=='ending'&&Array.isArray(report.casualModeFrames)&&report.casualModeFrames.length>0;
+  const incompleteModeCheck=payload.kind!=='ending'&&report.modeCheckIncomplete===true;
+  if(casual)reasons.push('클립의 게임 제목줄에서 캐주얼 모드 표시를 확인해 자동 승인을 보류합니다. 명예의 전당·풍선컵은 클래식 모드 기록만 인정하므로 관리자 확인을 기다립니다.');
+  else if(incompleteModeCheck)reasons.push('클립의 게임 모드 표시 확인을 완료하지 못해 자동 승인을 보류하고 관리자 확인을 기다립니다.');
   if (report.error) {
     const failures={
       OCR_TIMEOUT:'자동 판독 제한 시간을 초과해',
@@ -106,6 +110,7 @@ function decide(payload, report, {shortcutRecord}={}) {
     reasons.push(`${failures[report.errorCode] || '영상 자동 판독을 완료하지 못해'} 관리자 확인을 기다립니다. 같은 클립으로 다시 자동 판독할 수 있습니다.`);
     return {approved:false,needsBadgeClip:false,reasons};
   }
+  if(casual||incompleteModeCheck)return {approved:false,needsBadgeClip:false,reasons};
   if(payload.kind==='ending'||payload.hasTrueEndingBadge){
     const frames=new Set((report.trueEndingBadgeFrames || []).filter(row=>row.allThree===true).map(row=>row.frame));
     if(frames.size<2)reasons.push('클립에서 ' +'로딩·본편·진엔딩 배지 3개를 함께 확인하지 못해 관리자 검토를 기다립니다. 배지 3개가 보이는 클립을 추가해 주세요.');

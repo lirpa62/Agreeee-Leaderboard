@@ -1,0 +1,102 @@
+"""Bounded Korean/Japanese casual-mode detection in the game's blue title bar."""
+import csv
+import hashlib
+import io
+import subprocess
+import unicodedata
+from functools import lru_cache
+from PIL import Image, ImageOps
+import numpy as np
+
+LANGUAGES='jpn+kor+eng'
+MAX_LABELS=12
+
+@lru_cache(maxsize=1)
+def ensure_languages():
+    result=subprocess.run(['tesseract','--list-langs'],check=True,capture_output=True,text=True,timeout=10)
+    if not {'jpn','kor','eng'}.issubset(set(result.stdout.splitlines())):
+        raise RuntimeError('Required mode OCR language data is unavailable')
+
+def casual_label(text):
+    value=''.join(char for char in unicodedata.normalize('NFKC',text).lower() if char.isalnum())
+    return any(label in value for label in ('カジュアルモード','캐주얼모드','casualmode'))
+
+def title_labels(path):
+    """Color and frame geometry keep chat, subtitles and badge colors out of OCR."""
+    with Image.open(path) as source:
+        source=source.convert('RGB')
+        width,height=source.size
+        small=np.asarray(source.resize((160,height),Image.Resampling.BILINEAR),dtype=np.int16)
+        blue=(small[:,:,2]>small[:,:,0]+40)&(small[:,:,2]>small[:,:,1]+30)&(small[:,:,2]>80)
+        active=np.count_nonzero(blue,axis=1)>80
+        bands=[];start=None
+        for y,on in enumerate(list(active)+[False]):
+            if on and start is None:start=y
+            if not on and start is not None:
+                if 6<=y-start<=min(120,width*.08):bands.append((start,y))
+                start=None
+        labels=[]
+        for start,end in bands:
+            border=np.asarray(source.crop((int(width*.05),end,int(width*.98),min(height,end+18))),dtype=np.int16)
+            if not border.size:continue
+            gray=(border.max(axis=2)-border.min(axis=2)<22)&(border.mean(axis=2)>70)&(border.mean(axis=2)<240)
+            if np.count_nonzero(gray,axis=1).max()<width*.5:continue
+            top=max(0,start-2)
+            pixels=np.asarray(source.crop((0,top,width,min(height,end+2))),dtype=np.int16)
+            yellow=(pixels[:,:,0]>150)&(pixels[:,:,1]>135)&(pixels[:,:,2]<145)
+            ys,xs=np.where(yellow)
+            if len(xs)<12:continue
+            y0,y1=int(ys.min()),int(ys.max())+1
+            text_height=y1-y0
+            if text_height<6:continue
+            groups=[]
+            for x in np.unique(xs):
+                if not groups or x-groups[-1][-1]>max(8,text_height*1.8):groups.append([])
+                groups[-1].append(int(x))
+            for columns in groups:
+                x0,x1=columns[0],columns[-1]+1
+                group_y=np.where(yellow[:,x0:x1])[0]
+                group_top,group_bottom=int(group_y.min()),int(group_y.max())+1
+                group_height=group_bottom-group_top
+                # Badge stars/goal overlays can cross the bottom edge of the bar.
+                # A complete title label stays inside the blue bar, including when
+                # another yellow overlay is present elsewhere on the same row.
+                if group_height<6 or top+group_top<start+2 or top+group_bottom>end-2:continue
+                if x1-x0<max(28,group_height*3) or x1-x0>width*.7:continue
+                mask=yellow[group_top:group_bottom,x0:x1]
+                if not .04<=float(mask.mean())<=.8:continue
+                crop=Image.fromarray(np.where(mask,0,255).astype(np.uint8))
+                scale=max(1,min(4,round(32/crop.height)))
+                if scale>1:crop=crop.resize((crop.width*scale,crop.height*scale),Image.Resampling.NEAREST)
+                crop=ImageOps.expand(crop,border=10,fill=255)
+                box=(max(0,(x0-6)/width),max(0,(top+group_top-6)/height),min(1,(x1+6)/width),min(1,(top+group_bottom+6)/height))
+                labels.append((crop,box))
+        return labels
+
+def read_label(image, root):
+    file=root/'mode-label.png';image.save(file)
+    for psm in (7,13):
+        result=subprocess.run(['tesseract',str(file),'stdout','-l',LANGUAGES,'--psm',str(psm),'tsv'],check=True,capture_output=True,text=True,timeout=15)
+        words=[row for row in csv.DictReader(io.StringIO(result.stdout),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
+        text=' '.join(row['text'] for row in words)
+        confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
+        if confidence>=70 and casual_label(text):return {'text':text,'confidence':round(confidence,1)}
+    return None
+
+def scan_modes(images, root):
+    ensure_languages()
+    result={'casualModeFrames':[],'modeCheck':{'version':1,'status':'complete','checkedFrames':0,'labelReads':0}}
+    seen=set()
+    for frame,path in images:
+        result['modeCheck']['checkedFrames']+=1
+        for image,box in title_labels(path):
+            signature=hashlib.sha256(str(image.size).encode()+image.tobytes()).digest()
+            if signature in seen:continue
+            if result['modeCheck']['labelReads']>=MAX_LABELS:
+                result['modeCheck']['status']='incomplete';return result
+            seen.add(signature);result['modeCheck']['labelReads']+=1
+            observation=read_label(image,root)
+            if observation:
+                result['casualModeFrames'].append({'frame':frame,**observation,'source':'title-bar','previewBox':box})
+                result['modeCheck']['status']='casual';return result
+    return result
