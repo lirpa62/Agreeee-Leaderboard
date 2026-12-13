@@ -157,6 +157,97 @@ class OCRRegression(unittest.TestCase):
                 self.assertIsNone(ocr.numeric_time(image,label))
 
 
+class OverlayRegression(unittest.TestCase):
+    def loading_frame(self,root,covered=True,title=True):
+        file=OCRRegression().frame(root,title=title)
+        with Image.open(file) as source:image=source.convert('RGB')
+        with Image.open(FIXTURES/'badge-loading-covered.png') as crop:image.paste(crop,(1295,109))
+        if not covered:ImageDraw.Draw(image).rectangle((1295,109,1348,164),fill='#ffffff')
+        image.save(file);return file
+
+    def test_partly_covered_loading_badge_has_distinct_visible_clock(self):
+        with tempfile.TemporaryDirectory() as root:
+            match=match_badges(self.loading_frame(root))
+            self.assertTrue(match['loading']);self.assertFalse(match['mainClear'])
+            self.assertEqual(match['loadingPartial']['partial'],'top')
+            self.assertGreaterEqual(match['loadingPartial']['comparedFraction'],.64)
+
+    def test_partly_covered_hero_requires_its_visible_face_and_matching_clock(self):
+        with tempfile.TemporaryDirectory() as root:
+            file=OCRRegression().frame(root,badge='badges-two.png')
+            with Image.open(file) as source:image=source.convert('RGB')
+            ImageDraw.Draw(image).rectangle((1348,100,1420,120),fill='#ffffff');image.save(file)
+            match=match_badges(file)
+            self.assertTrue(match['loading']);self.assertTrue(match['mainClear'])
+            self.assertEqual(match['mainPartial']['partial'],'top')
+            self.assertGreaterEqual(match['mainPartial']['comparedFraction'],.64)
+            ImageDraw.Draw(image).rectangle((1280,95,1350,170),fill='#ffffff');image.save(file)
+            self.assertFalse(match_badges(file)['mainClear'])
+
+    def test_overlay_alone_or_mostly_covered_badge_cannot_prove_completion(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertFalse(match_badges(self.loading_frame(root,covered=False))['loading'])
+            file=self.loading_frame(root)
+            with Image.open(file) as source:image=source.convert('RGB')
+            ImageDraw.Draw(image).rectangle((1290,100,1350,148),fill='#ffffff');image.save(file)
+            self.assertFalse(match_badges(file)['loading'])
+            # The hero keeps less than a third of its face, as in a chat overlay.
+            file=OCRRegression().frame(root,badge='badges-two.png')
+            with Image.open(file) as source:image=source.convert('RGB')
+            ImageDraw.Draw(image).rectangle((1368,95,1420,170),fill='#ffffff');image.save(file)
+            match=match_badges(file)
+            self.assertTrue(match['loading']);self.assertFalse(match['mainClear'])
+
+    def test_visible_clock_does_not_stand_in_for_main_or_ending_badges(self):
+        with tempfile.TemporaryDirectory() as root:
+            file=OCRRegression().frame(root,badge='badge-loading-only.png')
+            with Image.open(file) as source:image=source.convert('RGB')
+            # Two identical clocks must never become a clock/hero pair.
+            crop=image.crop((1290,100,1348,165));image.paste(crop,(1350,100));image.save(file)
+            match=match_badges(file)
+            self.assertTrue(match['loading']);self.assertFalse(match['mainClear'])
+            self.assertFalse(match_badges(file,include_ending=True).get('trueEnding'))
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required')
+    def test_partial_badge_still_requires_independent_game_identification(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(ocr.recognize(self.loading_frame(root,title=False),'no-game'),([],[],[]))
+
+    def palette_frame(self,root,hide_label=False):
+        file=OCRRegression().frame(root,title=False,time='time-34628.png')
+        with Image.open(file) as source:image=source.convert('RGB')
+        draw=ImageDraw.Draw(image);draw.rectangle((120,73,1480,84),fill='#c0c0c0')
+        with Image.open(FIXTURES/'desktop-icons-palette.png') as crop:image.paste(crop,(20,318))
+        if hide_label:draw.rectangle((20,481,105,510),fill='#429aaa')
+        image.save(file);return file
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required')
+    def test_different_icon_palette_requires_both_readable_labels_and_numeric_consensus(self):
+        with tempfile.TemporaryDirectory() as root:
+            file=self.palette_frame(root)
+            self.assertIsNone(match_desktop(file))
+            self.assertIsNotNone(match_desktop(file,palette=True))
+            times,clear,loading=ocr.recognize(file,'palette')
+            self.assertEqual([row['seconds'] for row in times],[13588])
+            self.assertGreaterEqual(times[0]['passes'],2)
+            self.assertEqual((clear,loading),([],[]))
+            self.assertEqual(ocr.recognize(self.palette_frame(root,True),'no-help-label'),([],[],[]))
+
+    @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required')
+    def test_menu_logo_can_identify_game_but_cannot_supply_a_badge(self):
+        with tempfile.TemporaryDirectory() as root:
+            file=OCRRegression().frame(root,title=False)
+            with Image.open(file) as source:image=source.convert('RGB')
+            ImageDraw.Draw(image).rectangle((120,73,1480,84),fill='#c0c0c0')
+            with Image.open(FIXTURES/'menu-logo-heldout.png') as logo:image.paste(logo,(160,190))
+            image.save(file);context={}
+            self.assertTrue(ocr.game_anchor(file,context))
+            self.assertEqual(context['menuAnchor']['source'],'menu-logo')
+            self.assertEqual(ocr.recognize(file,'menu-only'),([],[],[]))
+            ImageDraw.Draw(image).rectangle((110,30,1490,90),fill='#000000');image.save(file)
+            self.assertFalse(ocr.game_anchor(file))
+
+
 class ObscuredTitleRegression(unittest.TestCase):
     def contexts(self):
         def context(text,verified=False,window=(1600,900,35,72)):
@@ -284,7 +375,10 @@ class DesktopAnchorRegression(unittest.TestCase):
     def test_missing_icons_wrong_order_spacing_or_window_are_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             for variant in ['no-folder','no-help','only-label','no-window','no-gray-frame','no-blue-titlebar','no-clock','wrong-order','wide-gap','bright-result']:
-                with self.subTest(variant=variant):self.assertIsNone(match_desktop(self.frame(root,variant)))
+                with self.subTest(variant=variant):
+                    file=self.frame(root,variant)
+                    self.assertIsNone(match_desktop(file))
+                    self.assertIsNone(match_desktop(file,palette=True))
 
     @unittest.skipUnless(shutil.which('tesseract'),'Tesseract required for real pixel OCR regression')
     def test_desktop_supports_time_with_existing_consensus_but_never_badge_proof(self):

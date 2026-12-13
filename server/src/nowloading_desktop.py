@@ -11,8 +11,8 @@ FOLDER_BASE=Image.open(ROOT/'folder-base-label.png').convert('RGB')
 HELP=Image.open(ROOT/'help.png').convert('RGB')
 SIZES=(24,28,32,36,40,44,48,52,56,60)
 
-def qualified(image,template,sizes=SIZES):
-    hits=sorted((hit for hit in candidates(image,template,sizes) if hit['error']<=.105 and hit['correlation']>=.86),key=lambda hit:hit['error'])
+def qualified(image,template,sizes=SIZES,*,palette=False):
+    hits=sorted((hit for hit in candidates(image,template,sizes,limit=16 if palette else 3) if hit['error']<=(.145 if palette else .105) and hit['correlation']>=(.9 if palette else .86)),key=lambda hit:hit['error'])
     unique=[]
     for hit in hits:
         if any(abs(hit['x']-other['x'])+abs(hit['y']-other['y'])<min(hit['size'],other['size'])*.5 for other in unique):continue
@@ -57,7 +57,7 @@ def result_layout(pixels):
         if .28<=number_width/text_width<=.85 and .4<=number_height/text_height<=1.5 and 0<=number[0]-label[1]<=text_height*2.5 and abs(label[2]-number[2])<=width*.015:return True
     return False
 
-def match_desktop(path):
+def match_desktop(path, *, palette=False):
     with Image.open(path) as source:
         image=source.convert('RGB').resize((1280,round(1280*source.height/source.width)),Image.Resampling.BILINEAR)
     width,height=image.size
@@ -69,7 +69,8 @@ def match_desktop(path):
     if border is None:return None
     top=int(height*.15)
     region=image.crop((0,top,int(width*.18),int(height*.78)))
-    for help_icon in qualified(region,HELP):
+    sizes=tuple(range(24,61,2)) if palette else SIZES
+    for help_icon in qualified(region,HELP,sizes,palette=palette):
         size=help_icon['size']
         if help_icon['x']+size/2>width*.13 or top+help_icon['y']<border+size*2:continue
         for template,gap_min,gap_max,offset,proof in [(FOLDER,1.35,2.25,.6,'full-icon'),(FOLDER_BASE,.85,1.5,.05,'base-and-label')]:
@@ -77,11 +78,17 @@ def match_desktop(path):
             upper=max(0,round(help_icon['y']-size*2.8));lower=max(0,round(help_icon['y']-size*offset))
             if right-left<size or lower-upper<size:continue
             search=region.crop((left,upper,right,lower))
-            for folder in qualified(search,template,tuple(n for n in SIZES if abs(n-size)<=8)):
+            for folder in qualified(search,template,tuple(n for n in sizes if abs(n-size)<=8),palette=palette):
                 folder={**folder,'x':folder['x']+left,'y':folder['y']+upper}
                 average=(folder['size']+size)/2
                 horizontal=abs((folder['x']+folder['size']/2)-(help_icon['x']+size/2))
                 vertical=(help_icon['y']+size/2)-(folder['y']+folder['size']/2)
                 if horizontal<=average*.3 and gap_min*average<=vertical<=gap_max*average:
-                    return {'source':'desktop-icons','confidence':round((1-max(folder['error'],help_icon['error']))*100,1),'folderProof':proof}
+                    match={'source':'desktop-icons','confidence':round((1-max(folder['error'],help_icon['error']))*100,1),'folderProof':proof}
+                    if palette:
+                        if proof!='full-icon':continue
+                        # Palette tolerance also requires reading both independent labels.
+                        match['labelBoxes']=[(max(0,icon['x']-icon['size']*.2)/width,(top+icon['y']+icon['size']*.92)/height,
+                            (icon['x']+icon['size']*1.2)/width,min(height,top+icon['y']+icon['size']*1.5)/height) for icon in (folder,help_icon)]
+                    return match
     return None

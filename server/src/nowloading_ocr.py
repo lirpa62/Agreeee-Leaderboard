@@ -17,7 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 import numpy as np
 from nowloading_badges import match_badges
-from nowloading_desktop import match_desktop, result_layout
+from nowloading_desktop import match_desktop, result_layout, window_border
 import nowloading_logos as logos
 
 os.environ['OMP_THREAD_LIMIT'] = '1'
@@ -208,6 +208,12 @@ def game_anchor(image, context=None):
         if game_title(rows):
             if context is not None:context['verified']=True
             return True
+    preview=logos.preview(image)
+    if window_border(preview) is not None:
+        menu=logos.menu_logo(preview)
+        if menu:
+            if context is not None:context['menuAnchor']=menu
+            return True
     return False
 
 def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_times=False, title_context=None, neighboring_titles=None, credit_logos=None):
@@ -230,6 +236,12 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
     if not anchor and not (include_ending and visual.get('windowAnchor') and visual.get('trueEnding')):
         if skip_times:return times,badges,loading_badges
         desktop=match_desktop(image)
+        if not desktop:
+            desktop=match_desktop(image,palette=True)
+            if desktop:
+                for box,allowed in zip(desktop.pop('labelBoxes'),({'dajji','daiji'},{'help'})):
+                    if not any(normalized(row['text']) in allowed and row['confidence']>=70 for row in lines(image,box,'eng',title=True)):
+                        desktop=None;break
         if not desktop:return times,badges,loading_badges
         # Icons support time on the black result screen only. Badge proof still
         # uses the existing title/three-badge rules independently.
@@ -237,9 +249,9 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         visual={'loading':False,'mainClear':False}
     if inspect_badges and not include_ending:visual=match_badges(image)
     if visual['loading']:
-        loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence'], 'previewBox':visual.get('previewBox')})
+        loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence'], 'previewBox':visual.get('previewBox'), **({'partialMatch':visual['loadingPartial']} if visual.get('loadingPartial') else {})})
     if visual['mainClear']:
-        badges.append({'frame':frame,'text':'본편 클리어 배지','source':'image','confidence':visual['mainConfidence'], 'previewBox':visual.get('previewBox')})
+        badges.append({'frame':frame,'text':'본편 클리어 배지','source':'image','confidence':visual['mainConfidence'], 'previewBox':visual.get('previewBox'), **({'partialMatch':visual['mainPartial']} if visual.get('mainPartial') else {})})
     if visual.get('trueEnding'):badges.append({'frame':frame,'text':'진엔딩 배지 3개','source':'image','confidence':visual['endingConfidence'],'allThree':True,'kind':'true-ending','previewBox':visual.get('previewBox')})
     if skip_times:return times,badges,loading_badges
     def fraction(box, bright):

@@ -65,3 +65,45 @@ def wordmark_boxes(image):
                 boxes.append(((left+x0-5)/width,(top+start-4)/height,(left+x1+5)/width,(top+y+4)/height))
             start=None
     return boxes[:2]
+
+
+MENU=Image.open(ROOT/'menu.png').convert('RGB')
+
+def menu_logo(image):
+    """Identify the large, complete menu wordmark, independently of badge icons."""
+    width,height=image.size
+    region=image.crop((int(width*.1),int(height*.15),int(width*.94),int(height*.62)))
+    pixels=np.asarray(region,dtype=np.int16);h,w=pixels.shape[:2]
+    # Require the logo's red, green and purple areas before doing any search.
+    red,green,blue=pixels[:,:,0],pixels[:,:,1],pixels[:,:,2]
+    colors=((red>140)&(red>green+50)&(red>blue+25),
+        (green>100)&(green>red+40)&(green>blue+25),
+        (red>100)&(blue>100)&(np.minimum(red,blue)>green+40))
+    if any(np.count_nonzero(color)<80 for color in colors):return None
+    ref_small=np.asarray(MENU,dtype=np.float32)/255
+    # Letter colors and white outlines; sky/terrain alone cannot match the logo.
+    mask=(ref_small.max(axis=2)-ref_small.min(axis=2)>.38)|(ref_small.min(axis=2)>.8)
+    reference=ref_small[mask];centered=reference-reference.mean();norm=np.linalg.norm(centered)
+    points=[(y,x) for y in range(1,5) for x in range(1,17)]
+    for size in range(276,min(529,w),8):
+        sh=round(size*MENU.height/MENU.width)
+        if sh>=h:continue
+        ref=np.asarray(MENU.resize((size,sh),Image.Resampling.BILINEAR),dtype=np.int16)
+        score=np.zeros(((h-sh)//4+1,(w-size)//4+1),dtype=np.float32)
+        for y,x in points:
+            dy,dx=int((y+.5)*sh/6),int((x+.5)*size/18)
+            score+=np.abs(pixels[dy:h-sh+dy+1:4,dx:w-size+dx+1:4]-ref[dy,dx]).mean(axis=2)
+        score/=len(points)*255
+        for flat in np.argpartition(score.ravel(),min(2,score.size-1))[:2]:
+            cy,cx=np.unravel_index(flat,score.shape)
+            if score[cy,cx]>.12:continue
+            for dy in (-2,0,2):
+                for dx in (-2,0,2):
+                    x,y=int(cx*4+dx),int(cy*4+dy)
+                    if x<0 or y<0 or x+size>w or y+sh>h:continue
+                    patch=np.asarray(region.crop((x,y,x+size,y+sh)).resize(MENU.size,Image.Resampling.BILINEAR),dtype=np.float32)[mask]/255
+                    error=float(np.abs(patch-reference).mean());pc=patch-patch.mean()
+                    correlation=float(np.sum(pc*centered)/(np.linalg.norm(pc)*norm+1e-9))
+                    if error<=.095 and correlation>=.94:
+                        return {'source':'menu-logo','confidence':round(correlation*100,1)}
+    return None
