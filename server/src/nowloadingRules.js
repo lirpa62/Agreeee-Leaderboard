@@ -151,7 +151,7 @@ function publicRecords(entries, firsts={}) {
     const p = row.payload, key = `${p.channelId}:${p.kind}`;
     if (!best.has(key) || best.get(key).seconds > p.seconds) best.set(key, {
       id: row.id, name: p.streamerName, channelId: p.channelId, channelUrl: p.channelUrl,
-      kind: p.kind, seconds: p.seconds, ...(p.kind==='speedrun'?{centiseconds:p.centiseconds,vodStart:p.vodStart,vodEnd:p.vodEnd}:{}), gameTime: p.gameTime, clearDate: p.clearDate,
+      kind: p.kind, seconds: p.seconds, ...(p.kind==='speedrun'?{centiseconds:p.centiseconds,vodStart:p.vodStart,vodEnd:p.vodEnd,...(p.speedrunTimingCorrection===true?{speedrunTimingCorrection:true}:{})}:{}), gameTime: p.gameTime, clearDate: p.clearDate,
       listedAt: row.first_published_at || null,
       color: p.color, hasClearBadge: p.hasClearBadge, hasTrueEndingBadge: p.hasTrueEndingBadge,
       channelImageUrl: profileUrl(row.report?.channelImageUrl),

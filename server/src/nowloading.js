@@ -177,7 +177,7 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     if (!row) return res.status(404).json({ok:false,error:'기록을 찾을 수 없습니다.'});
     if (req.body?.confirmed!==true) return res.status(400).json({ok:false,error:'수정 내용을 확인해 주세요.'});
     // Channel identity is immutable. Only supported record fields can be changed.
-    const fields=row.kind==='ending'?['clipUrl','badgeClipUrl','vodUrl']:['kind','gameTime','clearDate','color','clipUrl','badgeClipUrl','vodUrl','vodStart','vodEnd','hasClearBadge','hasTrueEndingBadge','isRetry'];
+    const fields=row.kind==='ending'?['clipUrl','badgeClipUrl','vodUrl']:['kind','gameTime','clearDate','color','clipUrl','badgeClipUrl','vodUrl','vodStart','vodEnd','speedrunTimingCorrection','hasClearBadge','hasTrueEndingBadge','isRetry'];
     const patch=Object.fromEntries(fields.filter(key=>Object.hasOwn(req.body?.changes || {},key)).map(key=>[key,req.body.changes[key]]));
     const p=row.payload;
     const ticks=p.centiseconds ?? Math.round(p.seconds*100),whole=Math.floor(ticks/100);
@@ -186,6 +186,9 @@ function createNowloading({ directory, repoDir, captcha, chzzk, adminOrigin, ena
     candidate.isShortcut=candidate.kind==='shortcut';
     const checked=validate(candidate,{baseRecord:row.kind==='ending'?store.get(p.baseEntryId):undefined});
     if (!checked.ok) return res.status(400).json({ok:false,error:checked.errors.join(' '),errors:checked.errors});
+    if(Object.hasOwn(patch,'speedrunTimingCorrection')&&typeof patch.speedrunTimingCorrection!=='boolean')return res.status(400).json({ok:false,error:'측정 기준 보정 여부를 확인해 주세요.'});
+    if(patch.speedrunTimingCorrection===true&&checked.value.kind!=='speedrun')return res.status(400).json({ok:false,error:'측정 기준 보정은 스피드런 기록에서만 설정할 수 있습니다.'});
+    if(checked.value.kind==='speedrun'&&(Object.hasOwn(patch,'speedrunTimingCorrection')?patch.speedrunTimingCorrection:p.speedrunTimingCorrection)===true)checked.value.speedrunTimingCorrection=true;
     const retry=retryEligibility(checked.value,store.bestShortcut(checked.value.channelId,id));
     if(!retry.ok)return res.status(409).json({ok:false,error:retry.error});
     const result=store.edit(id,checked.value,req.body.version,String(req.body.note || '').trim().slice(0,500));

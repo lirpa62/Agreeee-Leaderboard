@@ -51,7 +51,7 @@
       if(drafts.has(row.id)){message('입력 중인 링크를 먼저 저장하거나 되돌려 주세요.','error');return;}
       const descriptions={approve:'증빙의 시간과 필수 배지, 채널 및 팔로워 조건을 확인했나요? 승인하면 리더보드에 반영됩니다.',retry:'현재 저장된 클립으로 자동 판독을 다시 진행할까요?',reject:'이 기록을 반려할까요?',revoke:'이 기록의 등재를 취소할까요? 리더보드에도 반영됩니다.'};
       if(action==='approve'&&row.kind==='ending')descriptions.approve='기존 승인 본편 기록과 동일 채널인지, 모드와 관계없이 진엔딩의 로딩·본편·진엔딩 배지 3개를 확인했나요? 시간·날짜·순위는 바꾸지 않고 배지만 추가합니다.';
-      if(action==='approve'&&row.kind==='speedrun')descriptions.approve='세이브 전체 삭제, 새 게임 시작과 타이머 시작, 본편 엔딩 FINAL TALES QUEST에서 정지, 다시보기 구간과 0.01초 단위 기록 및 팔로워 3,000명 조건을 확인했나요?';
+      if(action==='approve'&&row.kind==='speedrun')descriptions.approve='세이브 전체 삭제, 새 게임 시작과 타이머 시작, 공통 기준 이미지처럼 본편 엔딩의 흰색 FINAL TALES QUEST가 선명하게 표시되는 장면에서 정지, 다시보기 구간과 0.01초 단위 기록 및 팔로워 3,000명 조건을 확인했나요?';
       if(action==='approve'&&['queued','processing'].includes(row.status))descriptions.approve='자동 판독 완료를 기다리지 않고 관리자가 승인합니다.\n'+descriptions.approve;
       if(!await xpConfirm(`#${row.id} ${row.streamerName}\n${descriptions[action]}`,{title:label,okLabel:label,danger:['reject','revoke'].includes(action)}))return;
       button.disabled=true;
@@ -64,7 +64,7 @@
     const badges=row.kind==='ending'?'기존 클래식 본편 기록 유지 · 진엔딩 배지 3개 추가 (캐주얼·클래식 모두 가능)':row.kind==='speedrun'?`전체 다시보기 · ${row.payload.vodStart} → ${row.payload.vodEnd} · 수동 검토 전용`:row.kind==='shortcut'?'로딩 클리어 배지 · 풍선 숏컷':`본편 클리어 배지${row.payload.hasTrueEndingBadge?' · 진엔딩 배지':''}${row.payload.isRetry?' · 노풍선 재도전':''}`;
     card.innerHTML=`<header class="nl-entry-head"><h2>#${row.id} ${escape(row.streamerName)}</h2><span class="nl-status">${states[row.status]}</span></header>
       <div class="nl-summary"><span>${league(row)}</span><strong>${row.kind==='ending'?'기존 ':''}${escape(row.gameTime)}</strong><span>${row.kind==='ending'?'기존 본편 클리어':'클리어'} ${escape(row.clearDate)}</span><span>${row.automatic?'자동 검증':'관리자 확인'}</span><span>${row.publishedAt?'반영 요청 완료':'반영 전'}</span></div>
-      <p class="nl-hint">${badges}</p><div class="nl-evidence">${evidenceLinks(row)}</div>`;
+      <p class="nl-hint">${badges}</p>${row.payload.speedrunTimingCorrection===true?'<p class="nl-hint"><strong>측정 기준 통일에 따른 보정</strong></p>':''}<div class="nl-evidence">${evidenceLinks(row)}</div>`;
     if(view==='links'){
       const draft=drafts.get(row.id),form=document.createElement('form');form.className='nl-links-form';
       form.innerHTML=`<div class="nl-link-fields">${linkInputs({...row.payload,...draft?.values},`row-${row.id}`)}</div><div class="nl-link-footer"><span class="nl-link-message" role="status"></span><button type="button" class="xp-button nl-reset">되돌리기</button><button type="submit" class="xp-button primary">링크 저장</button></div>`;
@@ -150,13 +150,14 @@
     for(const id of ['editClear','editEnding','editRetry']){$(id).disabled=shortcut||speedrun||ending;if(shortcut||speedrun)$(id).checked=false;}
     if(!shortcut)$('editClear').checked=true;
     $('editHundredthsField').hidden=!speedrun;$('editHundredths').disabled=!speedrun;
+    $('editTimingCorrectionField').hidden=!speedrun;$('editTimingCorrection').disabled=!speedrun;if(!speedrun)$('editTimingCorrection').checked=false;
     for(const id of ['editHours','editMinutes','editSeconds','editDate','editColor'])$(id).disabled=ending;
     $('editTimeLabel').textContent=ending?'기존 로딩 기록 (유지)':speedrun?'클리어 시간':'로딩에 쓴 시간';
     $('editBadgeHint').textContent=ending?'진엔딩 배지 추가는 캐주얼·클래식 모드 모두 가능하며, 기존 클래식 본편 시간과 날짜는 바꾸지 않습니다. 증빙 링크만 수정합니다.':speedrun?'스피드런은 세이브 전체 삭제부터 본편 엔딩까지 외부 타이머와 다시보기를 수동 확인합니다.':shortcut?'풍선컵은 로딩 클리어 배지와 풍선 숏컷 사용 기록입니다.':'명예의 전당은 본편 클리어 배지가 필수입니다. 추가 엔딩 배지는 선택입니다.';
     // Rebuild links only when the league changes; retain entered URLs and offsets.
   }
   function editorValues(){
-    return {kind:$('editKind').value,gameTime:{hours:Number($('editHours').value),minutes:Number($('editMinutes').value),seconds:Number($('editSeconds').value),hundredths:$('editKind').value==='speedrun'?Number($('editHundredths').value):0},clearDate:$('editDate').value,color:$('editColor').value.trim(),hasClearBadge:$('editClear').checked,hasTrueEndingBadge:$('editEnding').checked,isRetry:$('editRetry').checked,...($('editKind').value==='speedrun'?{clipUrl:'',badgeClipUrl:''}:{}),...Object.fromEntries([...$('editLinks').querySelectorAll('[data-link]')].map(input=>[input.dataset.link,input.value.trim()]))};
+    return {kind:$('editKind').value,gameTime:{hours:Number($('editHours').value),minutes:Number($('editMinutes').value),seconds:Number($('editSeconds').value),hundredths:$('editKind').value==='speedrun'?Number($('editHundredths').value):0},clearDate:$('editDate').value,color:$('editColor').value.trim(),hasClearBadge:$('editClear').checked,hasTrueEndingBadge:$('editEnding').checked,isRetry:$('editRetry').checked,...($('editKind').value==='speedrun'?{clipUrl:'',badgeClipUrl:'',speedrunTimingCorrection:$('editTimingCorrection').checked}:{}),...Object.fromEntries([...$('editLinks').querySelectorAll('[data-link]')].map(input=>[input.dataset.link,input.value.trim()]))};
   }
   function openEditor(row){
     if(drafts.has(row.id)){message('입력 중인 링크를 먼저 저장하거나 되돌려 주세요.','error');return;}
@@ -165,6 +166,7 @@
     $('editHint').textContent=row.kind==='ending'?'기존 본편 기록의 시간·날짜는 유지하고 진엔딩 증빙 링크만 수정합니다.':row.status==='approved'?'저장하면 승인 상태를 유지하며 리더보드에 자동으로 다시 반영됩니다. 수정 이력이 남고 관리자 확인 기록으로 표시됩니다.':'저장해도 자동 승인되지 않습니다. 증빙을 확인한 뒤 별도로 승인하거나 다시 자동 판독하세요.';
     $('editKind').value=row.kind;$('editKind').disabled=row.kind==='ending';$('editKind').querySelector('[value=ending]').disabled=row.kind!=='ending';$('editHours').value=Math.floor(p.seconds/3600);$('editMinutes').value=Math.floor(p.seconds%3600/60);$('editSeconds').value=Math.floor((p.centiseconds ?? Math.round(p.seconds*100))/100)%60;$('editHundredths').value=(p.centiseconds ?? Math.round(p.seconds*100))%100;
     $('editDate').value=p.clearDate;$('editDate').max=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    $('editTimingCorrection').checked=p.speedrunTimingCorrection===true;
     $('editColor').value=p.color;$('editClear').checked=p.hasClearBadge;$('editEnding').checked=p.hasTrueEndingBadge;$('editRetry').checked=p.isRetry;
     $('editLinks').innerHTML=linkInputs(p,'edit');$('editNote').value='';$('editError').textContent='';$('editDiscard').hidden=true;syncLeague();
     editorInitial=JSON.stringify(editorValues());$('editDialog').showModal();$('editKind').focus();

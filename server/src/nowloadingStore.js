@@ -10,7 +10,7 @@ function editVersion(row) {
   ])).digest('hex');
 }
 
-function createStore(directory) {
+function createStore(directory, {recoverProcessing=true}={}) {
   fs.mkdirSync(directory, { recursive: true });
   const db = new Database(path.join(directory, 'nowloading.db'));
   db.pragma('journal_mode = WAL');
@@ -38,7 +38,7 @@ function createStore(directory) {
     })();
   }
   // Interrupted OCR jobs may be retried; an approved/rejected entry is never requeued.
-  db.prepare("UPDATE entries SET status='queued' WHERE status='processing'").run();
+  if(recoverProcessing)db.prepare("UPDATE entries SET status='queued' WHERE status='processing'").run();
   function decode(row) {
     if (!row) return null;
     return { ...row, payload: JSON.parse(row.payload), report: row.report ? JSON.parse(row.report) : null };
