@@ -538,6 +538,16 @@ def refine_credit_logo(video, root, common, hit):
         return [(file.name,file) for file in sorted(root.glob(pattern+'*.png'))]
     except (OSError,subprocess.SubprocessError,ValueError):return []
 
+def recover_video_times(video, root, common, images, contexts, result, duration):
+    """Try a small independent time neighborhood before optional credit-logo recovery."""
+    recover_obscured_times(images, contexts, result)
+    refine_time(video, root, common, result, duration)
+    recover_credit_times(images, contexts, result, refiner=lambda hit:refine_credit_logo(video,root,common,hit))
+    # Credit logos may establish the first time observation. Refine that new
+    # candidate, but never repeat a completed/failed refinement of the same one.
+    if 'timeRefinement' not in result:
+        refine_time(video, root, common, result, duration)
+
 def analyze_video(video, kind='record', true_ending=False, previews=False):
     meta = json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','format=duration','-of','json',str(video)]))
     duration = float(meta['format']['duration'])
@@ -568,9 +578,7 @@ def analyze_video(video, kind='record', true_ending=False, previews=False):
         contexts={}
         result = analyze_images(images, kind,true_ending,title_contexts=contexts)
         result.update(mode_result)
-        recover_obscured_times(images,contexts,result)
-        recover_credit_times(images,contexts,result,refiner=lambda hit:refine_credit_logo(video,root,common,hit))
-        if kind!='ending':refine_time(video, root, common, result, duration)
+        recover_video_times(video,root,common,images,contexts,result,duration)
         result['duration'] = duration
         if previews:result['previews']=review_previews(root,result,kind,contexts)
         return result
