@@ -172,7 +172,7 @@ def confirm_time_label(image, label):
     return {**label,'confidence':max(row['confidence'] for row in matches),
         'originalConfidence':label['confidence'],'labelSource':'tight-line'}
 
-def game_anchor(image, context=None):
+def game_anchor(image, context=None, *, allow_menu_logo=True):
     with Image.open(image) as source:
         preview=source.convert('RGB').resize((160,source.height))
         band=[]
@@ -209,6 +209,7 @@ def game_anchor(image, context=None):
         if game_title(rows):
             if context is not None:context['verified']=True
             return True
+    if not allow_menu_logo:return False
     preview=logos.preview(image)
     if window_border(preview) is not None:
         menu=logos.menu_logo(preview)
@@ -219,6 +220,22 @@ def game_anchor(image, context=None):
 
 def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_times=False, title_context=None, neighboring_titles=None, credit_logos=None):
     times, badges, loading_badges = [], [], []
+    def fraction(box, bright):
+        with Image.open(image) as source:
+            w,h=source.size
+            pixels=source.crop(tuple(int(n*s) for n,s in zip(box,(w,h,w,h)))).convert('RGB').resize((48,48)).getdata()
+            return sum(all(c>215 for c in p) if bright else all(c<45 for c in p) for p in pixels)/(48*48)
+    time_box=(.35,.12,.95,.98)
+    time_screen=None
+    if not inspect_badges and not skip_times:
+        time_screen=fraction(time_box,False)>.35
+        if not time_screen:
+            # A bright menu cannot yield time under the existing result-screen rule.
+            # Keep title/window observations for bounded neighboring-title recovery,
+            # but do not repeat image matching after this league's badge is proven.
+            if not (neighboring_titles or credit_logos):
+                game_anchor(image,title_context,allow_menu_logo=False)
+            return times,badges,loading_badges
     visual=match_badges(image,include_ending=True) if inspect_badges and include_ending else {'loading':False,'mainClear':False}
     # Badge-only updates never need text from result/title screens. Reject a
     # missing triple before title OCR; a known triple plus blue window already
@@ -255,14 +272,8 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         badges.append({'frame':frame,'text':'본편 클리어 배지','source':'image','confidence':visual['mainConfidence'], 'previewBox':visual.get('previewBox'), **({'partialMatch':visual['mainPartial']} if visual.get('mainPartial') else {})})
     if visual.get('trueEnding'):badges.append({'frame':frame,'text':'진엔딩 배지 3개','source':'image','confidence':visual['endingConfidence'],'allThree':True,'kind':'true-ending','previewBox':visual.get('previewBox')})
     if skip_times:return times,badges,loading_badges
-    def fraction(box, bright):
-        with Image.open(image) as source:
-            w,h=source.size
-            pixels=source.crop(tuple(int(n*s) for n,s in zip(box,(w,h,w,h)))).convert('RGB').resize((48,48)).getdata()
-            return sum(all(c>215 for c in p) if bright else all(c<45 for c in p) for p in pixels)/(48*48)
-    time_box=(.35,.12,.95,.98)
     badge_box=(.5,.1,.99,.46)
-    time_screen=fraction(time_box,False)>.35
+    time_screen=fraction(time_box,False)>.35 if time_screen is None else time_screen
     time_rows=lines(image,time_box) if time_screen else []
     rows=list(time_rows)
     if not (desktop or credit_logos) and not visual['mainClear'] and (inspect_badges or time_screen) and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))

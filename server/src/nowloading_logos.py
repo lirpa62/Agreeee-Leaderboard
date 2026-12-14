@@ -69,7 +69,7 @@ def wordmark_boxes(image):
 
 MENU=Image.open(ROOT/'menu.png').convert('RGB')
 
-def menu_logo(image):
+def _menu_logo(image, *, fine=False):
     """Identify the large, complete menu wordmark, independently of badge icons."""
     width,height=image.size
     region=image.crop((int(width*.1),int(height*.15),int(width*.94),int(height*.62)))
@@ -84,8 +84,12 @@ def menu_logo(image):
     # Letter colors and white outlines; sky/terrain alone cannot match the logo.
     mask=(ref_small.max(axis=2)-ref_small.min(axis=2)>.38)|(ref_small.min(axis=2)>.8)
     reference=ref_small[mask];centered=reference-reference.mean();norm=np.linalg.norm(centered)
+    if fine:
+        small=np.asarray(MENU.resize((87,20),Image.Resampling.BILINEAR),dtype=np.float32)/255
+        small_mask=(small.max(axis=2)-small.min(axis=2)>.38)|(small.min(axis=2)>.8)
+        small_reference=small[small_mask]
     points=[(y,x) for y in range(1,5) for x in range(1,17)]
-    for size in range(276,min(529,w),8):
+    for size in range(276,min(529,w),2 if fine else 8):
         sh=round(size*MENU.height/MENU.width)
         if sh>=h:continue
         ref=np.asarray(MENU.resize((size,sh),Image.Resampling.BILINEAR),dtype=np.int16)
@@ -96,14 +100,31 @@ def menu_logo(image):
         score/=len(points)*255
         for flat in np.argpartition(score.ravel(),min(2,score.size-1))[:2]:
             cy,cx=np.unravel_index(flat,score.shape)
-            if score[cy,cx]>.12:continue
-            for dy in (-2,0,2):
-                for dx in (-2,0,2):
+            if score[cy,cx]>(.22 if fine else .12):continue
+            for dy in ((-2,-1,0,1,2) if fine else (-2,0,2)):
+                for dx in ((-2,-1,0,1,2) if fine else (-2,0,2)):
                     x,y=int(cx*4+dx),int(cy*4+dy)
                     if x<0 or y<0 or x+size>w or y+sh>h:continue
+                    if fine:
+                        small_patch=np.asarray(region.crop((x,y,x+size,y+sh)).resize((87,20),Image.Resampling.BILINEAR),dtype=np.float32)[small_mask]/255
+                        if float(np.abs(small_patch-small_reference).mean())>.12:continue
                     patch=np.asarray(region.crop((x,y,x+size,y+sh)).resize(MENU.size,Image.Resampling.BILINEAR),dtype=np.float32)[mask]/255
                     error=float(np.abs(patch-reference).mean());pc=patch-patch.mean()
                     correlation=float(np.sum(pc*centered)/(np.linalg.norm(pc)*norm+1e-9))
                     if error<=.095 and correlation>=.94:
                         return {'source':'menu-logo','confidence':round(correlation*100,1)}
     return None
+
+
+def menu_logo(image):
+    """Keep the fast search first; retry pixel/scale alignment with the same final gates."""
+    hit=_menu_logo(image)
+    if hit:return hit
+    # The expensive retry is only for the bright sky menu, never black credits
+    # or unrelated gameplay. The original full-image error/correlation checks remain.
+    width,height=image.size
+    pixels=np.asarray(image.crop((int(width*.1),int(height*.15),int(width*.94),int(height*.62))),dtype=np.int16)
+    red,green,blue=pixels[:,:,0],pixels[:,:,1],pixels[:,:,2]
+    sky=(blue>160)&(green>90)&(blue>green+10)&(green>red+25)
+    if np.count_nonzero(sky)<sky.size*.08:return None
+    return _menu_logo(image,fine=True)
