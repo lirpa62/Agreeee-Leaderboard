@@ -1,4 +1,5 @@
 const STREAMER_COLORS = {
+  "채린 LYMSLT": "#fec3c9",
   "하나요 히요리": "#f99abd",
   "시즈키 토아": "#513661",
   "블레어 로즈*": "#CA4844",
@@ -1682,6 +1683,14 @@ const SHORTCUT_DATA = [
     addedAt: "2026-10-01T21:45:39.425Z",
     channelUrl: "https://chzzk.naver.com/live/dae2de8eaa005a59163f2e4c045e1aa1",
     clipUrl: "https://chzzk.naver.com/clips/0lPt49G87m",
+  },
+  {
+    name: "채린 LYMSLT",
+    gameTime: "29분 21.27초",
+    tosTime: "5시간 3분 2초",
+    addedAt: "2026-12-16T15:45:18.614Z",
+    channelUrl: "https://chzzk.naver.com/10c977b83435df8a3f216b4f81e6bf13",
+    clipUrl: "https://chzzk.naver.com/clips/Rd2Cmhey5e",
   },
 ];
 
