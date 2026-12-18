@@ -48,3 +48,12 @@ test('old stored execution failures get an accurate public status without rewrit
   store.change(id,'review',{...legacy,adminEdited:true},'관리자가 직접 확인 중입니다.','edit');entry=(await read()).entry;assert.equal(entry.message,'관리자가 직접 확인 중입니다.');
   store.change(id,'review',{error:'safe timeout',errorCode:'OCR_TIMEOUT',needsBadgeClip:false},'자동 판독 제한 시간을 초과했습니다.','manual_review');entry=(await read()).entry;assert.match(entry.message,/제한 시간/);assert.equal(entry.needsBadgeClip,false);
 });
+
+test('trusted OCR Python override remains a single argument with the same time cap',async()=>{
+  const previous=process.env.NOWLOADING_OCR_PYTHON;let received;
+  try {
+    process.env.NOWLOADING_OCR_PYTHON='/opt/ocr runtime/bin/python';
+    await inspectFile('/tmp/fixture.mp4',{execute:async(...args)=>{received=args;return {stdout:JSON.stringify(output)};}});
+    assert.equal(received[0],'nice');assert.equal(received[1][2],'/opt/ocr runtime/bin/python');assert.equal(received[2].timeout,240000);
+  } finally {if(previous===undefined)delete process.env.NOWLOADING_OCR_PYTHON;else process.env.NOWLOADING_OCR_PYTHON=previous;}
+});

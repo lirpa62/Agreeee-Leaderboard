@@ -4,6 +4,7 @@ import csv
 from nowloading_previews import review_previews
 import argparse
 from collections import Counter
+from contextvars import ContextVar
 from difflib import SequenceMatcher
 import io
 import hashlib
@@ -20,8 +21,21 @@ from nowloading_badges import match_badges
 from nowloading_desktop import match_desktop, result_layout, window_border
 import nowloading_logos as logos
 import nowloading_modes as modes
+from nowloading_digits import read_time as rapid_time
 
 os.environ['OMP_THREAD_LIMIT'] = '1'
+_OCR_CACHE=ContextVar('nowloading_ocr_cache',default=None)
+
+def cached_tesseract(image, file, language, psm, extra=()):
+    # Cache exact processed pixels only, within one video. Geometry, timestamps,
+    # independent source frames and conflicts are still evaluated separately.
+    cache=_OCR_CACHE.get()
+    key=(image.mode,image.size,hashlib.sha256(image.tobytes()).digest(),language,psm,tuple(extra)) if cache is not None else None
+    if cache is not None and key in cache:return cache[key]
+    image.save(file)
+    value=run(['tesseract',str(file),'stdout','-l',language,'--psm',str(psm),*extra,'tsv'])
+    if cache is not None and len(cache)<256:cache[key]=value
+    return value
 
 def run(args, timeout=20):
     return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout).stdout
@@ -37,8 +51,7 @@ def lines(image, box=(0,0,1,1), language='kor+eng', title=False):
             crop=ImageOps.expand(crop,border=8,fill=255)
         with tempfile.TemporaryDirectory(prefix='nowloading-text-') as temporary:
             file = Path(temporary)/'text.png'
-            crop.save(file)
-            data = run(['tesseract', str(file), 'stdout', '-l', language, '--psm', '7' if title else '11', 'tsv'])
+            data=cached_tesseract(crop,file,language,7 if title else 11)
     for row in csv.DictReader(io.StringIO(data), delimiter='\t', quoting=csv.QUOTE_NONE):
         if row.get('level') != '5' or not row.get('text', '').strip():
             continue
@@ -74,8 +87,7 @@ def game_title(rows):
 
 def read_digits(image, file, *, psm=7):
     """Read a numeric crop without receiving the submitted time."""
-    image.save(file)
-    data=run(['tesseract',str(file),'stdout','-l','eng','--psm',str(psm),'-c','tessedit_char_whitelist=0123456789:','tsv'])
+    data=cached_tesseract(image,file,'eng',psm,('-c','tessedit_char_whitelist=0123456789:'))
     words=[row for row in csv.DictReader(io.StringIO(data),delimiter='\t',quoting=csv.QUOTE_NONE) if row.get('level')=='5' and row.get('text','').strip()]
     text=''.join(row['text'] for row in words)
     confidence=sum(float(row['conf']) for row in words)/max(1,len(words))
@@ -114,6 +126,11 @@ def numeric_time(image,label):
             left,right=int(points[:,1].min()),int(points[:,1].max())+1
             if right-left < (bottom-top)*3: continue
             crop=region.crop((left,top,right,bottom))
+            rapid=rapid_time(crop)
+            if rapid and rapid.get('ambiguous'):return None
+            if rapid:
+                observations.append(rapid)
+                continue
             scale=max(1,min(3,round(30/crop.height))) if crop.height<24 else 1
             votes=[]
             # Higher thresholds can erase thin white strokes in compressed video.
@@ -199,9 +216,10 @@ def game_anchor(image, context=None, *, allow_menu_logo=True):
             if end-start>=80:
                 box=(max(0,start/160-.003),full_box[1],min(1,(end+1)/160+.003),full_box[3])
                 if context is not None:context['rightEdge']=end+1
-        # Read the original layout first; retry a smaller crop only when an overlay interferes.
+        # Try the stable game title before changing overlays; retain the full-layout fallback.
         inset_box=(.06,max(0,band[0]-8)/source.height,.94,min(source.height,band[-1]+8)/source.height)
-        title_boxes=list(dict.fromkeys((full_box,box,inset_box)))
+        clean_box=(box[0],box[1],min(box[2],box[0]+(box[2]-box[0])*.58),box[3])
+        title_boxes=list(dict.fromkeys((clean_box,full_box,box,inset_box)))
     for box in title_boxes:
         rows=lines(image,box,'eng',title=True)
         if context is not None:
@@ -274,6 +292,12 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
     if skip_times:return times,badges,loading_badges
     badge_box=(.5,.1,.99,.46)
     time_screen=fraction(time_box,False)>.35 if time_screen is None else time_screen
+    if time_screen:
+        # Black gameplay/credit pages are common. Only a label/number layout can
+        # yield a result time; the same geometry gate already protects icon/logo fallbacks.
+        with Image.open(image) as source:
+            layout=np.asarray(source.convert('RGB').resize((1280,round(source.height*1280/source.width))))
+        time_screen=result_layout(layout)
     time_rows=lines(image,time_box) if time_screen else []
     rows=list(time_rows)
     if not (desktop or credit_logos) and not visual['mainClear'] and (inspect_badges or time_screen) and fraction(badge_box,True)>.015: rows.extend(lines(image,badge_box))
@@ -560,6 +584,11 @@ def recover_video_times(video, root, common, images, contexts, result, duration)
         refine_time(video, root, common, result, duration)
 
 def analyze_video(video, kind='record', true_ending=False, previews=False):
+    token=_OCR_CACHE.set({})
+    try:return _analyze_video(video,kind,true_ending,previews)
+    finally:_OCR_CACHE.reset(token)
+
+def _analyze_video(video, kind='record', true_ending=False, previews=False):
     meta = json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','format=duration','-of','json',str(video)]))
     duration = float(meta['format']['duration'])
     if not 0 < duration <= 180:

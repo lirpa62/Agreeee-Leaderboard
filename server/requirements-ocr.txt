@@ -1,0 +1,6 @@
+# Optional recognition-only companion; install in an isolated OCR venv.
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.20.1
+numpy==1.26.4
+opencv-python==4.11.0.86
+# Pillow is provided by OS python3-pil via --system-site-packages.

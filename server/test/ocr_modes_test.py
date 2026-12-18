@@ -59,6 +59,25 @@ class ModeRegression(unittest.TestCase):
             ImageDraw.Draw(image).rectangle((1380,100,1460,119),fill='#ffff00');image.save(file)
             self.assertEqual(len(modes.title_labels(file)),1)
 
+    def test_yellow_chat_outside_the_title_window_is_not_a_mode_candidate(self):
+        with tempfile.TemporaryDirectory() as root:
+            image=Image.new('RGB',(1600,900),'black');draw=ImageDraw.Draw(image)
+            draw.rectangle((120,50,1480,108),fill='#000080');draw.rectangle((120,109,1480,122),fill='#c0c0c0')
+            for x in range(8,80,8):draw.rectangle((x,69,x+3,81),fill='#ffff00')
+            file=Path(root)/'main-0001.png';image.save(file)
+            self.assertEqual(modes.title_labels(file),[])
+            with patch.object(modes,'ensure_languages'),patch.object(modes,'read_label') as read:
+                result=modes.scan_modes([(file.name,file)],Path(root))
+            read.assert_not_called();self.assertEqual(result['modeCheck']['status'],'complete')
+            self.assertEqual(result['modeCandidateFrames'],[])
+
+    def test_fragmented_title_bar_does_not_hide_a_real_mode_candidate(self):
+        with tempfile.TemporaryDirectory() as root:
+            file=self.frame(root)
+            with Image.open(file) as source:image=source.convert('RGB')
+            ImageDraw.Draw(image).rectangle((850,50,870,108),fill='white');image.save(file)
+            self.assertEqual(len(modes.title_labels(file)),1)
+
     def test_missing_language_model_fails_instead_of_silently_passing(self):
         modes.ensure_languages.cache_clear()
         try:

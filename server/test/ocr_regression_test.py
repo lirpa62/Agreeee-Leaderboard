@@ -134,7 +134,7 @@ class OCRRegression(unittest.TestCase):
             self.assertEqual(len(times),1)
             self.assertEqual(times[0]['frame'],'same-frame')
 
-    def test_title_retry_preserves_the_original_layout_as_first_choice(self):
+    def test_title_retry_keeps_original_full_layout_after_clean_window_crop(self):
         with tempfile.TemporaryDirectory() as root:
             image=self.frame(root,badge='badges-two.png')
             title_reads=[]
@@ -145,7 +145,8 @@ class OCRRegression(unittest.TestCase):
             with patch.object(ocr,'lines',side_effect=title_fallback):
                 _,clear,_=ocr.recognize(image,'fallback')
             self.assertGreaterEqual(len(title_reads),2)
-            self.assertEqual((title_reads[0][0],title_reads[0][2]),(0,1))
+            self.assertGreater(title_reads[0][0],0);self.assertLess(title_reads[0][2],1)
+            self.assertEqual((title_reads[1][0],title_reads[1][2]),(0,1))
             self.assertTrue(clear)
 
     def test_low_confidence_consensus_still_requires_the_original_confidence_floor(self):
@@ -627,7 +628,7 @@ class BadgeWorkBudgetRegression(unittest.TestCase):
 
     def test_result_clock_without_sparse_label_retries_fullscreen_even_when_badges_are_proven(self):
         with tempfile.TemporaryDirectory() as root:
-            image=OCRRegression().frame(root)
+            image=OCRRegression().frame(root,time='time-54834.png')
             title={'text':'FINAL TALES QUEST ver1.0.0','confidence':90,'x':.08}
             clock={'text':'5:48:34','confidence':90,'x':.5,'y':.6,'width':.2,'height':.04}
             label={'text':'Loading에 쓴 시간','confidence':90,'x':.5,'y':.5,'width':.2,'height':.04}

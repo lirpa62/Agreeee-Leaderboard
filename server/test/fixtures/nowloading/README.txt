@@ -32,3 +32,8 @@ pnC1hDTdtS (public CHZZK clip): result label/time crops only, no chat or overlay
 - label-21710.png: weak sparse label OCR followed by correctly segmented 2:17:10.
 - time-21710.png: pixel-font 1 misread as invalid 77 minutes by normal segmentation;
   raw-line segmentation must independently produce threshold consensus.
+
+Qk1DC7g1Vz: outside-window yellow chat is reproduced synthetically in mode tests.
+yM1ZvhNYP3: digits-72321.png is only the 7:23:21 result digits, preprocessed.
+COvOODEkGt: digits-21731.png is only the 2:17:31 result digits, preprocessed.
+No chat, overlays or broadcaster portraits are included in these numeric fixtures.

@@ -5,7 +5,6 @@ import io
 import subprocess
 import unicodedata
 from pathlib import Path
-from pathlib import Path
 from functools import lru_cache
 from PIL import Image, ImageOps
 import numpy as np
@@ -50,6 +49,11 @@ def title_labels(path):
             if not border.size:continue
             gray=(border.max(axis=2)-border.min(axis=2)<22)&(border.mean(axis=2)>70)&(border.mean(axis=2)<240)
             if np.count_nonzero(gray,axis=1).max()<width*.5:continue
+            # A wide blue band identifies its own horizontal window bounds.
+            # Yellow chat outside that window is not a mode label, even at the same height.
+            columns=np.flatnonzero(blue[start:end].mean(axis=0)>.4)
+            window_left=float(columns[0])*width/160 if len(columns) else 0
+            window_right=float(columns[-1]+1)*width/160 if len(columns) else width
             top=max(0,start-2)
             pixels=np.asarray(source.crop((0,top,width,min(height,end+2))),dtype=np.int16)
             yellow=(pixels[:,:,0]>80)&(pixels[:,:,1]>75)&(pixels[:,:,0]>pixels[:,:,2]+35)&(pixels[:,:,1]>pixels[:,:,2]+35)
@@ -64,6 +68,7 @@ def title_labels(path):
                 groups[-1].append(int(x))
             for columns in groups:
                 x0,x1=columns[0],columns[-1]+1
+                if x0<window_left-2 or x1>window_right+2:continue
                 group_y=np.where(yellow[:,x0:x1])[0]
                 group_top,group_bottom=int(group_y.min()),int(group_y.max())+1
                 group_height=group_bottom-group_top

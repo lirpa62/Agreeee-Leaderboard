@@ -319,6 +319,21 @@ NOWLOADING_REPO_DIR=/home/ubuntu/nowloading_leaderboard
 sudo apt-get install --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-kor tesseract-ocr-jpn python3-pil python3-numpy
 ```
 
+숫자 오독을 줄이는 선택적 RapidOCR 보조 판독은 별도 환경에 설치합니다.
+
+```bash
+python3 -m venv --system-site-packages .venv-ocr
+.venv-ocr/bin/pip install -r requirements-ocr.txt
+```
+
+`.env`에 `NOWLOADING_OCR_PYTHON=/home/ubuntu/agreeee_leaderboard/server/.venv-ocr/bin/python`과
+`NOWLOADING_RAPID_DIGITS=1`을 설정하고 서비스를 재시작합니다. 기본값은 기존 `python3`와
+Tesseract 경로입니다. RapidOCR은 `TextRecognizer`만 한 번 로드하고 CPU 스레드는 1개로 제한합니다.
+탐지·회전 모델이나 외부 OCR API는 사용하지 않습니다. 두 극성의 숫자 줄이 각각 98% 이상이며 같은
+유효 시간으로 일치해야 하고, 서로 다른 원본 프레임 2개 확인도 그대로 필요합니다.
+반복 Tesseract는 동일한 전처리 픽셀·언어·분할 설정에 한해 영상별 최대 256개 재사용합니다.
+캐시를 다른 클립으로 공유하지 않으며, 시간 충돌이나 배지·모드 조건을 완화하지 않습니다.
+
 일반 명예의 전당·풍선컵은 게임 제목줄의 한국어·일본어 캐주얼 모드 표시를 먼저 검사합니다.
 표시를 확인하면 시간·배지 판독을 생략하고 관리자 검토로 보냅니다. 일본어 모델 누락이나
 표시 판독 한도 초과도 자동 승인을 막습니다. 진엔딩 배지만 추가하는 요청은 모드 검사 예외입니다.
