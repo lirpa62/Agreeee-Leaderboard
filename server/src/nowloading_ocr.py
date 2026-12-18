@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from PIL import Image, ImageOps
 import numpy as np
@@ -25,6 +26,7 @@ from nowloading_digits import read_time as rapid_time
 
 os.environ['OMP_THREAD_LIMIT'] = '1'
 _OCR_CACHE=ContextVar('nowloading_ocr_cache',default=None)
+_DEADLINE=ContextVar('nowloading_ocr_deadline',default=None)
 
 def cached_tesseract(image, file, language, psm, extra=()):
     # Cache exact processed pixels only, within one video. Geometry, timestamps,
@@ -245,6 +247,17 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
             return sum(all(c>215 for c in p) if bright else all(c<45 for c in p) for p in pixels)/(48*48)
     time_box=(.35,.12,.95,.98)
     time_screen=None
+    prefetched_visual=None
+    if title_context and title_context.get('timeProven') and not include_ending:
+        with Image.open(image) as source:
+            layout=np.asarray(source.convert('RGB').resize((1280,round(source.height*1280/source.width))))
+        time_screen=fraction(time_box,False)>.35 and result_layout(layout)
+        prefetched_visual=match_badges(image) if inspect_badges else {'loading':False,'mainClear':False}
+        # Existing time proof cannot hide a later conflicting result: every
+        # later label/number layout still goes through the complete recognition path.
+        # Only context-only black credits with no badge/text candidate skip title OCR.
+        if not time_screen and not prefetched_visual.get('loading') and not prefetched_visual.get('mainClear') and not (inspect_badges and fraction((.5,.1,.99,.46),True)>.015):
+            return times,badges,loading_badges
     if not inspect_badges and not skip_times:
         time_screen=fraction(time_box,False)>.35
         if not time_screen:
@@ -283,7 +296,7 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         # uses the existing title/three-badge rules independently.
         inspect_badges=False
         visual={'loading':False,'mainClear':False}
-    if inspect_badges and not include_ending:visual=match_badges(image)
+    if inspect_badges and not include_ending:visual=prefetched_visual if prefetched_visual is not None else match_badges(image)
     if visual['loading']:
         loading_badges.append({'frame':frame,'text':'Loading 배지','source':'image','confidence':visual['loadingConfidence'], 'previewBox':visual.get('previewBox'), **({'partialMatch':visual['loadingPartial']} if visual.get('loadingPartial') else {})})
     if visual['mainClear']:
@@ -350,10 +363,13 @@ def analyze_images(images, kind='record', true_ending=False, title_contexts=None
     result = {'times': [], 'clearBadgeFrames': [], 'loadingBadgeFrames': [], 'frameCount': len(images)}
     if true_ending:result['trueEndingBadgeFrames']=[]
     for frame, image in images:
+        if _DEADLINE.get() is not None and time.monotonic()>=_DEADLINE.get():
+            result['incompleteScan']=True
+            break
         required=result['trueEndingBadgeFrames' if true_ending else 'loadingBadgeFrames' if kind=='shortcut' else 'clearBadgeFrames']
         # Keep reading time in every sampled frame, even after the league's badge is proven.
         inspect_badges=len({row['frame'] for row in required}) < 2
-        context={}
+        context={'timeProven':len({row['frame'] for row in result['times']})>=2}
         options={'title_context':context} if title_contexts is not None else {}
         times, badges, loading_badges = recognize(image, frame, inspect_badges=inspect_badges,include_ending=True,skip_times=kind=='ending',**options) if true_ending else recognize(image, frame, inspect_badges=inspect_badges,**options)
         if title_contexts is not None:title_contexts[frame]=context
@@ -584,9 +600,10 @@ def recover_video_times(video, root, common, images, contexts, result, duration)
         refine_time(video, root, common, result, duration)
 
 def analyze_video(video, kind='record', true_ending=False, previews=False):
-    token=_OCR_CACHE.set({})
+    token=_OCR_CACHE.set({});deadline=_DEADLINE.set(time.monotonic()+195)
     try:return _analyze_video(video,kind,true_ending,previews)
-    finally:_OCR_CACHE.reset(token)
+    finally:
+        _OCR_CACHE.reset(token);_DEADLINE.reset(deadline)
 
 def _analyze_video(video, kind='record', true_ending=False, previews=False):
     meta = json.loads(run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','format=duration','-of','json',str(video)]))
@@ -609,7 +626,10 @@ def _analyze_video(video, kind='record', true_ending=False, previews=False):
         run(common + ['-i',str(video),'-an','-vf','fps=1/2,scale=1600:-2','-frames:v','90',str(root/'main-%04d.png')], timeout=60)
         # Inspect the final seconds densely: badge tooltips can appear just before a clip ends.
         run(common + ['-sseof','-2','-i',str(video),'-an','-vf','fps=10,scale=1600:-2','-frames:v','20',str(root/'end-%04d.png')], timeout=30)
-        images = [(file.name, file) for file in sorted(root.glob('*.png'))]
+        # Coarse frames find the result time and menu first. Dense tail frames
+        # remain evidence, but an obscured last-second badge cannot monopolize the scan.
+        ordered=[*sorted(root.glob('main-*.png')),*sorted(root.glob('end-*.png'))]
+        images=[(file.name,file) for file in ordered]
         mode_result=modes.scan_modes(images,root)
         if mode_result['modeCheck']['status']!='complete':
             result={'times':[],'clearBadgeFrames':[],'loadingBadgeFrames':[],'frameCount':len(images),'duration':duration,**mode_result}
@@ -618,7 +638,7 @@ def _analyze_video(video, kind='record', true_ending=False, previews=False):
         contexts={}
         result = analyze_images(images, kind,true_ending,title_contexts=contexts)
         result.update(mode_result)
-        recover_video_times(video,root,common,images,contexts,result,duration)
+        if not result.get('incompleteScan'):recover_video_times(video,root,common,images,contexts,result,duration)
         result['duration'] = duration
         if previews:result['previews']=review_previews(root,result,kind,contexts)
         return result

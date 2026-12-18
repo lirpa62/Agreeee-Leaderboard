@@ -111,6 +111,7 @@ async function inspectFile(file,{execute=execFile,kind='record',trueEnding=false
   if(!result||!Array.isArray(result.times)||!Array.isArray(result.clearBadgeFrames)||!Array.isArray(result.loadingBadgeFrames))throw new InspectionError('OCR_INVALID_OUTPUT');
   if((result.modeCandidateFrames!==undefined&&!Array.isArray(result.modeCandidateFrames))||(result.casualModeFrames!==undefined&&!Array.isArray(result.casualModeFrames)))throw new InspectionError('OCR_INVALID_OUTPUT');
   if(result.modeCheck&&(!['complete','casual','incomplete'].includes(result.modeCheck.status)||(result.modeCheck.status==='casual')!==Boolean(result.casualModeFrames?.length)))throw new InspectionError('OCR_INVALID_OUTPUT');
+  if(result.incompleteScan!==undefined&&typeof result.incompleteScan!=='boolean')throw new InspectionError('OCR_INVALID_OUTPUT');
   const previews=decodePreviews(result.previews);
   delete result.previews;
   return attachPreviews(result,previews);
@@ -170,6 +171,7 @@ async function verify(payload, chzzk, {resolveClip=mediaInfo,fetchVideo=download
         report.clearBadgeFrames.push(...result.clearBadgeFrames.map(x=>({...x,frame:`${id}:${x.frame}`})));
         report.loadingBadgeFrames.push(...(result.loadingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
         report.trueEndingBadgeFrames.push(...(result.trueEndingBadgeFrames || []).map(x=>({...x,frame:`${id}:${x.frame}`})));
+        if(result.incompleteScan)throw new InspectionError('OCR_TIMEOUT',{partialResult:true});
       }catch(error){
         if(!endingOnly)throw error;
         failures.push(error instanceof InspectionError?new InspectionError(error.code,{...error.details,clipId:id}):error);

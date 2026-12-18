@@ -46,7 +46,26 @@ PARTIAL_MASKS={
     'left':MASK & (XX>=11), 'right':MASK & (XX<17),
 }
 
+def partial_regions(region, sizes):
+    """Bound partial search around the gold frame colors, retaining original pixels."""
+    pixels=np.asarray(region,dtype=np.int16);height,width=pixels.shape[:2]
+    red,green,blue=pixels[:,:,0],pixels[:,:,1],pixels[:,:,2]
+    gold=(red>160)&(green>145)&(blue<120)
+    ys,xs=np.where(gold)
+    if not len(xs):return []
+    # Any <=max(sizes) badge containing a seed fits inside this expansion.
+    margin=max(sizes)
+    return [(max(0,int(xs.min())-margin)//2*2,max(0,int(ys.min())-margin)//2*2,
+        min(width,int(xs.max())+margin+1),min(height,int(ys.max())+margin+1))]
+
 def partial_candidates(region, name, sizes):
+    hits=[]
+    for left,top,right,bottom in partial_regions(region,sizes):
+        for hit in _partial_candidates(region.crop((left,top,right,bottom)),name,sizes):
+            hits.append({**hit,'x':hit['x']+left,'y':hit['y']+top})
+    return sorted(hits,key=lambda hit:hit['error'])
+
+def _partial_candidates(region, name, sizes):
     """Nearly two thirds of a circular badge must independently identify its kind."""
     hits=[]
     for side,mask in PARTIAL_MASKS.items():

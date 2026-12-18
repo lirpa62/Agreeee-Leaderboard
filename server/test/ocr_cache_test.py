@@ -45,4 +45,29 @@ class CacheRegression(unittest.TestCase):
                 self.assertEqual(len(ocr._OCR_CACHE.get()),256)
             finally:ocr._OCR_CACHE.reset(token)
 
+    def test_time_budget_preserves_partial_observations_and_marks_the_scan_incomplete(self):
+        token=ocr._DEADLINE.set(2)
+        try:
+            with patch.object(ocr.time,'monotonic',side_effect=[1,3]),patch.object(ocr,'recognize',return_value=([{'frame':'first','seconds':10}],[],[])) as read:
+                result=ocr.analyze_images([('first',Path('first.png')),('unseen',Path('unseen.png'))],'shortcut')
+            self.assertEqual(read.call_count,1);self.assertEqual(result['times'][0]['seconds'],10)
+            self.assertTrue(result['incompleteScan'])
+        finally:ocr._DEADLINE.reset(token)
+
+    def test_context_only_credits_skip_title_ocr_after_time_proof(self):
+        with tempfile.TemporaryDirectory() as root:
+            file=Path(root)/'black.png';Image.new('RGB',(1600,900),'black').save(file)
+            with patch.object(ocr,'match_badges',return_value={'loading':False,'mainClear':False}),patch.object(ocr,'game_anchor',side_effect=AssertionError('no evidence candidate')),patch.object(ocr,'lines',side_effect=AssertionError('no text candidate')):
+                self.assertEqual(ocr.recognize(file,'credits',title_context={'timeProven':True}),([],[],[]))
+
+    def test_later_result_time_is_still_read_after_previous_time_proof(self):
+        from ocr_regression_test import OCRRegression
+        with tempfile.TemporaryDirectory() as root:
+            file=OCRRegression().frame(root,time='time-54834.png')
+            label={'text':'Loading에 쓴 시간','confidence':95,'x':.49,'y':.47,'width':.2,'height':.04}
+            different={'seconds':37554,'text':'10:25:54','confidence':99,'passes':2}
+            with patch.object(ocr,'match_badges',return_value={'loading':False,'mainClear':False}),patch.object(ocr,'game_anchor',return_value=True),patch.object(ocr,'lines',return_value=[label]),patch.object(ocr,'numeric_time',return_value=different):
+                times,_,_=ocr.recognize(file,'different-result',title_context={'timeProven':True})
+            self.assertEqual([row['seconds'] for row in times],[37554])
+
 if __name__=='__main__':unittest.main()
