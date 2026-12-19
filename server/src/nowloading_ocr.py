@@ -191,7 +191,7 @@ def confirm_time_label(image, label):
     return {**label,'confidence':max(row['confidence'] for row in matches),
         'originalConfidence':label['confidence'],'labelSource':'tight-line'}
 
-def game_anchor(image, context=None, *, allow_menu_logo=True):
+def game_anchor(image, context=None, *, allow_menu_logo=True, geometry_only=False):
     with Image.open(image) as source:
         preview=source.convert('RGB').resize((160,source.height))
         band=[]
@@ -222,6 +222,7 @@ def game_anchor(image, context=None, *, allow_menu_logo=True):
         inset_box=(.06,max(0,band[0]-8)/source.height,.94,min(source.height,band[-1]+8)/source.height)
         clean_box=(box[0],box[1],min(box[2],box[0]+(box[2]-box[0])*.58),box[3])
         title_boxes=list(dict.fromkeys((clean_box,full_box,box,inset_box)))
+    if geometry_only:return False
     for box in title_boxes:
         rows=lines(image,box,'eng',title=True)
         if context is not None:
@@ -337,7 +338,7 @@ def recognize(image, frame, *, inspect_badges=True, include_ending=False, skip_t
         key=(round(label['x'],3),round(label['y'],3),normalized(label['text']))
         if key in seen_labels: continue
         seen_labels.add(key)
-        if not .35<=label['x']<=.78: continue
+        if not time_screen or not .35<=label['x']<=.78: continue
         if desktop or credit_logos:
             if not time_screen or '쓴시간' not in normalized(label['text']):continue
             if label['confidence']<70:
@@ -414,6 +415,7 @@ def recover_obscured_times(images, contexts, result):
     if len({row['seconds'] for row in result['times']})>1 or len({row['frame'] for row in result['times']})>=2:return
     inspected=0
     for frame,image in images:
+        if budget_exhausted(result):return
         pair=neighboring_title_pair(frame,contexts)
         if not pair:continue
         times,_,_=recognize(image,frame,inspect_badges=False,neighboring_titles=pair)
@@ -461,6 +463,7 @@ def recover_credit_times(images, contexts, result, refiner=None):
     if len({row['seconds'] for row in result['times']})>1 or len({row['frame'] for row in result['times']})>=2:return
     candidates=[]
     for frame,image in images:
+        if budget_exhausted(result):return
         index=coarse_index(frame)
         if index is None or not contexts.get(frame,{}).get('window'):continue
         pixels=np.asarray(logos.preview(image))
@@ -473,6 +476,7 @@ def recover_credit_times(images, contexts, result, refiner=None):
     if not candidates or len(candidates)>12:return
     budget={'ocr':0,'color':0};found=[];seen=set()
     for frame,image in images:
+        if budget_exhausted(result):return
         index=coarse_index(frame)
         if index is None or not any(connected_credit_window(index,target,contexts) for _,_,target in candidates):continue
         hit=detect_credit_logo(image,budget)
@@ -484,6 +488,7 @@ def recover_credit_times(images, contexts, result, refiner=None):
     # original decoded neighbors, never duplicated fps output or the submitted time.
     if refiner:
         for hit in list(found):
+            if budget_exhausted(result):return
             if any(other['kind']==hit['kind'] and other is not hit for other in found):continue
             for frame,image in refiner(hit):
                 signature=frame_signature(image)
@@ -550,7 +555,8 @@ def refine_time(video, root, common, result, duration):
         seen={coarse_signature} if coarse_signature else set()
         confirmed=False
         for file in sorted(root.glob('refine-*.png'))[:12]:
-            times, _, _ = recognize(file, file.name)
+            if budget_exhausted(result):return
+            times, _, _ = recognize(file, file.name,inspect_badges=False)
             inspected += 1
             signature=frame_signature(file) if times else None
             conflict=any(row['seconds'] != result['times'][0]['seconds'] for row in times)
@@ -591,13 +597,99 @@ def refine_credit_logo(video, root, common, hit):
 
 def recover_video_times(video, root, common, images, contexts, result, duration):
     """Try a small independent time neighborhood before optional credit-logo recovery."""
+    if budget_exhausted(result):return
     recover_obscured_times(images, contexts, result)
+    if budget_exhausted(result):return
     refine_time(video, root, common, result, duration)
+    if budget_exhausted(result):return
     recover_credit_times(images, contexts, result, refiner=lambda hit:refine_credit_logo(video,root,common,hit))
     # Credit logos may establish the first time observation. Refine that new
     # candidate, but never repeat a completed/failed refinement of the same one.
-    if 'timeRefinement' not in result:
+    if 'timeRefinement' not in result and not budget_exhausted(result):
         refine_time(video, root, common, result, duration)
+
+def budget_exhausted(result):
+    if _DEADLINE.get() is not None and time.monotonic()>=_DEADLINE.get():
+        result['incompleteScan']=True
+        return True
+    return False
+
+def frame_hints(image):
+    """Cheap gates mirror the numeric-layout and badge-color/text gates below."""
+    with Image.open(image) as source:
+        source=source.convert('RGB');width,height=source.size
+        def fraction(box,bright):
+            patch=source.crop(tuple(int(n*s) for n,s in zip(box,(width,height,width,height)))).resize((48,48))
+            pixels=np.asarray(patch)
+            return float(np.all(pixels>215 if bright else pixels<45,axis=2).mean())
+        resized=source.resize((1280,round(height*1280/width)))
+        pixels=np.asarray(resized,dtype=np.int16);h,w=pixels.shape[:2]
+        time_candidate=fraction((.35,.12,.95,.98),False)>.35 and result_layout(pixels)
+        badge_pixels=np.asarray(source.resize(resized.size,Image.Resampling.BILINEAR),dtype=np.int16)
+        strip=badge_pixels[int(h*.075):int(h*.29),int(w*.62):int(w*.97)]
+        red,green,blue=strip[:,:,0],strip[:,:,1],strip[:,:,2]
+        badge_color=np.count_nonzero((red>160)&(green>145)&(blue<120))>=8 and np.count_nonzero((blue>100)&(blue>red+40)&(blue>green+20))>=20
+        badge_text=fraction((.5,.1,.99,.46),True)>.015
+        body=pixels[int(h*.15):int(h*.62),int(w*.1):int(w*.94)]
+        r,g,b=body[:,:,0],body[:,:,1],body[:,:,2]
+        sky=float(((b>160)&(g>90)&(b>g+10)&(g>r+25)).mean())
+    return {'time':bool(time_candidate),'badges':bool(time_candidate or badge_color or badge_text),'menuPriority':sky}
+
+def hydrate_neighbor_titles(images,contexts,result):
+    """Read adjacent titles lazily only when the original occlusion fallback needs them."""
+    if len({row['seconds'] for row in result['times']})>1 or len({row['frame'] for row in result['times']})>=2:return
+    files=dict(images);reads=0
+    for frame,context in list(contexts.items()):
+        index=coarse_index(frame)
+        if index is None or context.get('verified') or not title_identity(context):continue
+        if neighboring_title_pair(frame,contexts):continue
+        for distance in range(1,7):
+            for offset in (-distance,distance):
+                name=f'main-{index+offset:04}.png';other=contexts.get(name)
+                if name not in files or not other or other.get('titles') or not same_window(context,other):continue
+                if budget_exhausted(result):return
+                game_anchor(files[name],other,allow_menu_logo=False);reads+=1
+                if reads>=12:return
+            if neighboring_title_pair(frame,contexts):break
+
+def analyze_evidence(video,root,common,images,kind,duration):
+    """Read all possible result times before prioritized, positive-only badge proof."""
+    result={'times':[],'clearBadgeFrames':[],'loadingBadgeFrames':[],'frameCount':len(images)}
+    contexts={};hints={}
+    stats={'sourceFrames':len(images),'timeCandidates':0,'badgeCandidates':0,'timeFramesRead':0,'badgeFramesRead':0}
+    result['scanStats']=stats
+    for frame,image in images:
+        if budget_exhausted(result):return result,contexts
+        hints[frame]=frame_hints(image)
+        context={};game_anchor(image,context,geometry_only=True);contexts[frame]=context
+    time_images=[(frame,image) for frame,image in images if hints[frame]['time']]
+    badge_images=[(frame,image) for frame,image in images if hints[frame]['badges']]
+    stats['timeCandidates']=len(time_images);stats['badgeCandidates']=len(badge_images)
+    def merge(key,rows):
+        for row in rows:
+            same=next((old for old in result[key] if old['frame']==row['frame'] and (key!='times' or old['seconds']==row['seconds'])),None)
+            if same is None:result[key].append(row)
+            elif row.get('confidence',0)>same.get('confidence',0):same.update(row)
+    for frame,image in time_images:
+        if budget_exhausted(result):return result,contexts
+        times,_,_=recognize(image,frame,inspect_badges=False,title_context=contexts[frame])
+        merge('times',times);stats['timeFramesRead']+=1
+    if not budget_exhausted(result):
+        hydrate_neighbor_titles(images,contexts,result)
+        if not result.get('incompleteScan'):recover_video_times(video,root,common,images,contexts,result,duration)
+    if result.get('incompleteScan'):return result,contexts
+    # A negative badge observation cannot invalidate an already proven badge;
+    # time conflicts and casual mode have already been checked across all candidates.
+    badge_images.sort(key=lambda item:hints[item[0]]['menuPriority'],reverse=True)
+    required='loadingBadgeFrames' if kind=='shortcut' else 'clearBadgeFrames'
+    for frame,image in badge_images:
+        if len({row['frame'] for row in result[required]})>=2:break
+        if budget_exhausted(result):return result,contexts
+        context=contexts[frame];context['timeProven']=len({row['frame'] for row in result['times']})>=2
+        times,badges,loading=recognize(image,frame,inspect_badges=True,title_context=context)
+        merge('times',times);merge('clearBadgeFrames',badges);merge('loadingBadgeFrames',loading)
+        stats['badgeFramesRead']+=1
+    return result,contexts
 
 def analyze_video(video, kind='record', true_ending=False, previews=False):
     token=_OCR_CACHE.set({});deadline=_DEADLINE.set(time.monotonic()+195)
@@ -635,10 +727,12 @@ def _analyze_video(video, kind='record', true_ending=False, previews=False):
             result={'times':[],'clearBadgeFrames':[],'loadingBadgeFrames':[],'frameCount':len(images),'duration':duration,**mode_result}
             if previews:result['previews']=review_previews(root,result,kind)
             return result
-        contexts={}
-        result = analyze_images(images, kind,true_ending,title_contexts=contexts)
+        if true_ending:
+            contexts={};result=analyze_images(images,kind,True,title_contexts=contexts)
+            if not result.get('incompleteScan'):recover_video_times(video,root,common,images,contexts,result,duration)
+        else:
+            result,contexts=analyze_evidence(video,root,common,images,kind,duration)
         result.update(mode_result)
-        if not result.get('incompleteScan'):recover_video_times(video,root,common,images,contexts,result,duration)
         result['duration'] = duration
         if previews:result['previews']=review_previews(root,result,kind,contexts)
         return result

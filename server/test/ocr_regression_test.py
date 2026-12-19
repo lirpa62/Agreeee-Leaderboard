@@ -492,11 +492,12 @@ class TimeRefinementRegression(unittest.TestCase):
     def test_two_distinct_refinement_frames_confirm_without_the_submitted_time(self):
         with tempfile.TemporaryDirectory() as root:
             self.fake_frames(root,12);result=self.result()
-            def recognize(file, frame):
+            def recognize(file, frame, **options):
                 return ([{'frame':frame,'seconds':37553,'text':'10:25:53','confidence':96}],[],[])
             with patch.object(ocr,'run') as decode, patch.object(ocr,'recognize',side_effect=recognize) as read:
                 ocr.refine_time(Path(root)/'clip.mp4',Path(root),['ffmpeg'],result,76)
             self.assertEqual(len(result['times']),3);self.assertEqual(read.call_count,2)
+            self.assertTrue(all(call.kwargs.get('inspect_badges') is False for call in read.call_args_list))
             self.assertEqual(result['frameCount'],60)
             args=decode.call_args.args[0]
             self.assertIn('vfr',args);self.assertNotIn('37553',args)
@@ -528,7 +529,7 @@ class TimeRefinementRegression(unittest.TestCase):
                 for index,color in enumerate(colors,1):
                     Image.new('RGB',(16,16),color).save(root/f'refine-{index:04}.png')
                 result=self.result()
-                def recognize(file,frame):
+                def recognize(file,frame,**options):
                     return ([{'frame':frame,'seconds':37553,'text':'10:25:53','confidence':95}],[],[])
                 with patch.object(ocr,'run'), patch.object(ocr,'recognize',side_effect=recognize):
                     ocr.refine_time(root/'clip.mp4',root,['ffmpeg'],result,76)
@@ -562,7 +563,7 @@ class TimeRefinementRegression(unittest.TestCase):
                 '-i',str(FIXTURES/'game-title.png'),'-t','2','-vf','scale=320:180',
                 '-c:v','libx264','-pix_fmt','yuv420p',str(video)],timeout=30)
             result=self.result([{'frame':'main-0001.png','seconds':37553,'text':'10:25:53'}])
-            def recognize(file,frame):
+            def recognize(file,frame,**options):
                 return ([{'frame':frame,'seconds':37553,'text':'10:25:53'}],[],[])
             common=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-f','mov']
             with patch.object(ocr,'recognize',side_effect=recognize):
